@@ -221,6 +221,8 @@ ok(R.MAX_SOURCE_EDGE > R.MAX_IMAGE_EDGE, 'source keeps more pixels than what is 
   eq(R.trimHistory('nope'), [], 'trimHistory non-array');
   eq(R.sanitizeHistory([{ q: 'a', a: 'b', ts: 1 }, { q: 5, a: 'b' }, null, { q: 'c', a: 'd' }]),
      [{ q: 'a', a: 'b', ts: 1 }, { q: 'c', a: 'd', ts: 0 }], 'sanitizeHistory drops invalid entries');
+  eq(R.sanitizeHistory([{ q: 'inf', a: 'b', ts: Infinity }, { q: 'ninf', a: 'b', ts: -Infinity }, { q: 'nan', a: 'b', ts: NaN }]),
+     [{ q: 'inf', a: 'b', ts: 0 }, { q: 'ninf', a: 'b', ts: 0 }, { q: 'nan', a: 'b', ts: 0 }], 'sanitizeHistory normalizes non-finite ts');
   eq(R.sanitizeHistory({}), [], 'sanitizeHistory non-array');
 }
 
@@ -390,6 +392,8 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   eq(R.parseHistoryFile('[{"x":1}]').error, 'wrong-format', 'import: array without entries rejected');
   eq(R.parseHistoryFile('x'.repeat(R.MAX_HISTORY_FILE_BYTES + 1)).error, 'too-large', 'import: size cap');
   eq(R.parseHistoryFile('{"format":"rekai-history","entries":[{"q":"a","a":"b","ts":"x"}]}').entries, [{ q: 'a', a: 'b', ts: 0 }], 'import: bad ts normalized');
+  eq(R.parseHistoryFile('{"format":"rekai-history","entries":[{"q":"pos","a":"b","ts":1e999},{"q":"neg","a":"b","ts":-1e999}]}').entries,
+     [{ q: 'pos', a: 'b', ts: 0 }, { q: 'neg', a: 'b', ts: 0 }], 'import: non-finite ts normalized');
   const m1 = R.mergeHistory(h, [R.makeEntry('q2', 'a2', 2000), R.makeEntry('q0', 'a0', 500), R.makeEntry('q3', 'a3', 3000)]);
   eq(m1.added, 2, 'merge: duplicates skipped');
   eq(m1.history.map(e => e.q), ['q0', 'q1', 'q2', 'q3'], 'merge: sorted by time');
@@ -398,6 +402,9 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   const m2 = R.mergeHistory([], many);
   eq(m2.history.length, R.MAX_HISTORY, 'merge: trimmed to MAX_HISTORY');
   eq(m2.history[m2.history.length - 1].q, 'm79', 'merge: newest kept');
+  const m3 = R.mergeHistory([], [null, 'nope', { q: 5, a: 'bad', ts: 1 }, { q: 'ok', a: 'good', ts: 10 }]);
+  eq(m3.history, [{ q: 'ok', a: 'good', ts: 10 }], 'merge: invalid incoming entries dropped');
+  eq(m3.added, 1, 'merge: invalid incoming entries not counted');
   ok(/id="historyFileInput" type="file" accept="application\/json,\.json" hidden/.test(html), 'import file input present');
 }
 

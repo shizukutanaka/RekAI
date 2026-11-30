@@ -538,7 +538,7 @@
     for (var i = 0; i < parsed.length; i++) {
       var e = parsed[i];
       if (e && typeof e.q === 'string' && typeof e.a === 'string') {
-        out.push({ q: e.q, a: e.a, ts: typeof e.ts === 'number' ? e.ts : 0 });
+        out.push({ q: e.q, a: e.a, ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
       }
     }
     return REKAI.trimHistory(out);
@@ -570,7 +570,7 @@
     var out = [];
     for (var i = 0; i < raw.length; i++) {
       var e = raw[i];
-      if (e && typeof e.q === 'string' && typeof e.a === 'string') out.push({ q: e.q, a: e.a, ts: typeof e.ts === 'number' ? e.ts : 0 });
+      if (e && typeof e.q === 'string' && typeof e.a === 'string') out.push({ q: e.q, a: e.a, ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
     }
     if (raw.length && !out.length) return { ok: false, error: 'wrong-format' };
     return { ok: true, entries: out };
@@ -581,7 +581,7 @@
     function key(e) { return e.ts + '\u0000' + e.q + '\u0000' + e.a; }
     for (var i = 0; i < base.length; i++) seen[key(base[i])] = true;
     var added = [];
-    var inc = Array.isArray(incoming) ? incoming : [];
+    var inc = REKAI.sanitizeHistory(incoming);
     for (var j = 0; j < inc.length; j++) {
       var k = key(inc[j]);
       if (!seen[k]) { seen[k] = true; added.push(inc[j]); }
