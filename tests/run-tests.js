@@ -394,6 +394,23 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   eq(R.parseHistoryFile('{"format":"rekai-history","entries":[{"q":"a","a":"b","ts":"x"}]}').entries, [{ q: 'a', a: 'b', ts: 0 }], 'import: bad ts normalized');
   eq(R.parseHistoryFile('{"format":"rekai-history","entries":[{"q":"pos","a":"b","ts":1e999},{"q":"neg","a":"b","ts":-1e999}]}').entries,
      [{ q: 'pos', a: 'b', ts: 0 }, { q: 'neg', a: 'b', ts: 0 }], 'import: non-finite ts normalized');
+  for (const badTs of [Infinity, -Infinity, NaN]) {
+    const entry = R.makeEntry('q', 'a', badTs);
+    ok(typeof entry.ts === 'number' && isFinite(entry.ts), 'makeEntry: non-finite ts falls back');
+  }
+  for (const badNow of [Infinity, -Infinity, NaN]) {
+    let threw = false, badObj = null;
+    try { badObj = JSON.parse(R.exportHistory(h, badNow)); } catch (e) { threw = true; }
+    ok(!threw && badObj && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(badObj.exportedAt) && !isNaN(Date.parse(badObj.exportedAt)),
+       'export: non-finite now still exports a valid ISO timestamp');
+    ok(R.historyFileName(badNow).indexOf('NaN') < 0 && /^rekai-history-\d{4}-\d{2}-\d{2}\.json$/.test(R.historyFileName(badNow)),
+       'export: non-finite now still makes a valid file name');
+  }
+  eq(R.makeEntry('q', 'a', 123).ts, 123, 'makeEntry: finite ts unchanged');
+  eq(obj.exportedAt, new Date(Date.UTC(2026, 10, 19)).toISOString(), 'export: finite now unchanged');
+  const finiteNameDate = new Date(Date.UTC(2026, 10, 19));
+  const finiteName = 'rekai-history-' + finiteNameDate.getFullYear() + '-' + String(finiteNameDate.getMonth() + 1).padStart(2, '0') + '-' + String(finiteNameDate.getDate()).padStart(2, '0') + '.json';
+  eq(R.historyFileName(Date.UTC(2026, 10, 19)), finiteName, 'export: finite file-name date unchanged');
   const m1 = R.mergeHistory(h, [R.makeEntry('q2', 'a2', 2000), R.makeEntry('q0', 'a0', 500), R.makeEntry('q3', 'a3', 3000)]);
   eq(m1.added, 2, 'merge: duplicates skipped');
   eq(m1.history.map(e => e.q), ['q0', 'q1', 'q2', 'q3'], 'merge: sorted by time');
