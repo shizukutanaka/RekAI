@@ -504,6 +504,12 @@
   REKAI.SHARE_META_KEY = '__rekai_shared_meta';
   REKAI.SHARE_ACTION_SUFFIX = '/share-target';
   REKAI.SHARE_QUESTION_MAX = 2000;
+  REKAI.MAX_SHARE_IMAGE_BYTES = 20 * 1024 * 1024;
+  REKAI.shareImageAcceptable = function (blob) {
+    return !!(blob && typeof blob === 'object' && typeof blob.size === 'number' &&
+      blob.size > 0 && blob.size <= REKAI.MAX_SHARE_IMAGE_BYTES &&
+      typeof blob.type === 'string' && blob.type.indexOf('image/') === 0);
+  };
   /* True when this launch came from the service worker's share redirect. */
   REKAI.parseSharedLaunch = function (search) {
     if (typeof search !== 'string' || !search) return false;
@@ -1279,7 +1285,7 @@
       var blob = got[0], meta = got[1];
       var qText = R.sharedQuestionText(meta);
       if (qText && !els.question.value.trim()) els.question.value = qText;
-      if (blob && blob.size > 0 && typeof blob.type === 'string' && blob.type.indexOf('image/') === 0) {
+      if (R.shareImageAcceptable(blob)) {
         return blobToSource(blob).then(function (cv) {
           setSource(cv); clearStatus(); showStatus(t('sharedImageReady'), 'info');
           return true;

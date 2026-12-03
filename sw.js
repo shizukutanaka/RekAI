@@ -21,6 +21,7 @@ var INBOX_CACHE = 'rekai-share-inbox';
 var INBOX_IMAGE_KEY = '__rekai_shared_image';
 var INBOX_META_KEY = '__rekai_shared_meta';
 var SHARE_ACTION_SUFFIX = '/share-target';
+var MAX_SHARE_IMAGE_BYTES = 20 * 1024 * 1024;
 var APP_SHELL = [
   './',
   './index.html',
@@ -68,6 +69,7 @@ function handleShare(request) {
     var file = null;
     try { file = fd.get('image'); } catch (e) { file = null; }
     if (file && typeof file === 'object' && typeof file.size === 'number' && file.size > 0 &&
+        file.size <= MAX_SHARE_IMAGE_BYTES &&
         typeof file.type === 'string' && file.type.indexOf('image/') === 0) {
       jobs.push(caches.open(INBOX_CACHE).then(function (cache) {
         return cache.put(inboxUrl(INBOX_IMAGE_KEY),
