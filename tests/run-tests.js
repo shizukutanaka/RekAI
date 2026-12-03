@@ -425,6 +425,19 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   ok(/id="historyFileInput" type="file" accept="application\/json,\.json" hidden/.test(html), 'import file input present');
 }
 
+/* ---- share intake image size cap ---- */
+{
+  eq(R.MAX_SHARE_IMAGE_BYTES, 20 * 1024 * 1024, 'share image cap: 20 MiB');
+  const sharedImage = function (size, type) { return { size: size, type: type }; };
+  ok(R.shareImageAcceptable(sharedImage(1, 'image/png')), 'share image cap: minimal image accepted');
+  ok(R.shareImageAcceptable(sharedImage(R.MAX_SHARE_IMAGE_BYTES, 'image/png')), 'share image cap: exact cap accepted');
+  ok(!R.shareImageAcceptable(sharedImage(0, 'image/png')), 'share image cap: zero rejected');
+  ok(!R.shareImageAcceptable(sharedImage(R.MAX_SHARE_IMAGE_BYTES + 1, 'image/png')), 'share image cap: cap + 1 rejected');
+  ok(!R.shareImageAcceptable(sharedImage(1, 'text/plain')), 'share image cap: non-image type rejected');
+  ok(!R.shareImageAcceptable(sharedImage('1', 'image/png')), 'share image cap: non-numeric size rejected');
+  ok(!R.shareImageAcceptable(null), 'share image cap: null rejected');
+}
+
 /* ---- share intake: service worker contract ---- */
 {
   const swPath = path.join(__dirname, '..', 'sw.js');
@@ -435,6 +448,10 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   ok(sw.indexOf("'" + R.SHARE_IMAGE_KEY + "'") >= 0, 'sw uses the same image key as the core');
   ok(sw.indexOf("'" + R.SHARE_META_KEY + "'") >= 0, 'sw uses the same meta key as the core');
   ok(sw.indexOf("'" + R.SHARE_ACTION_SUFFIX + "'") >= 0, 'sw matches the same action suffix as the core');
+  const capMatch = sw.match(/var MAX_SHARE_IMAGE_BYTES = ([0-9]+) \* ([0-9]+) \* ([0-9]+);/);
+  ok(capMatch && Number(capMatch[1]) * Number(capMatch[2]) * Number(capMatch[3]) === R.MAX_SHARE_IMAGE_BYTES,
+     'sw uses the same share image byte cap as the core');
+  ok(/file\.size <= MAX_SHARE_IMAGE_BYTES/.test(sw), 'sw enforces the share image byte cap');
   ok(/req\.method === 'POST'/.test(sw) && /formData\(\)/.test(sw), 'sw reads the share POST form data');
   ok(/Response\.redirect\(/.test(sw) && /303/.test(sw) && sw.indexOf('index.html?shared=1') >= 0,
      'sw redirects 303 to the app with the shared flag');
@@ -451,6 +468,7 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
      'service worker is registered only over http(s)');
   ok(/consumeShared/.test(html), 'app consumes the share inbox');
   ok(/SHARE_INBOX_CACHE/.test(html), 'app reads the inbox via the shared constant');
+  ok(/if \(R\.shareImageAcceptable\(blob\)\)/.test(html), 'consumeShared applies the share image byte cap');
   for (const lang of R.LANGS) {
     ok(R.t(lang, 'sharedImageReady') !== 'sharedImageReady', 'sharedImageReady text in ' + lang);
     ok(R.t(lang, 'sharedFailed') !== 'sharedFailed', 'sharedFailed text in ' + lang);
