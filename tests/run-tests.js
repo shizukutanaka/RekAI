@@ -386,6 +386,14 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   ok(/^rekai-history-\d{4}-\d{2}-\d{2}\.json$/.test(R.historyFileName(Date.now())), 'export: file name');
   eq(R.parseHistoryFile(txt), { ok: true, entries: h }, 'import: round trip');
   eq(R.parseHistoryFile(JSON.stringify(h)).ok, true, 'import: bare array accepted');
+  for (const badVersion of [999, 2, -1, '1']) {
+    eq(R.parseHistoryFile(JSON.stringify({ format: 'rekai-history', version: badVersion, entries: h })).error,
+       'wrong-format', 'import: version ' + JSON.stringify(badVersion) + ' rejected');
+  }
+  eq(R.parseHistoryFile(JSON.stringify({ format: 'rekai-history', version: 1, entries: h })),
+     { ok: true, entries: h }, 'import: version 1 accepted');
+  eq(R.parseHistoryFile(JSON.stringify({ format: 'rekai-history', entries: h })),
+     { ok: true, entries: h }, 'import: missing version accepted');
   eq(R.parseHistoryFile('').error, 'empty', 'import: empty');
   eq(R.parseHistoryFile('{nope').error, 'not-json', 'import: not json');
   eq(R.parseHistoryFile('{"format":"other","entries":[]}').error, 'wrong-format', 'import: other format rejected');
