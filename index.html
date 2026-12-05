@@ -570,6 +570,10 @@
     if (text.length > REKAI.MAX_HISTORY_FILE_BYTES) return { ok: false, error: 'too-large' };
     var data;
     try { data = JSON.parse(text); } catch (e) { return { ok: false, error: 'not-json' }; }
+    if (data && typeof data === 'object' && !Array.isArray(data) &&
+        typeof data.version !== 'undefined' && data.version !== REKAI.HISTORY_FILE_VERSION) {
+      return { ok: false, error: 'wrong-format' };
+    }
     var raw = Array.isArray(data) ? data
       : (data && data.format === REKAI.HISTORY_FILE_FORMAT && Array.isArray(data.entries) ? data.entries : null);
     if (!raw) return { ok: false, error: 'wrong-format' };
