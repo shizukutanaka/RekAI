@@ -234,6 +234,12 @@ ok(R.MAX_SOURCE_EDGE > R.MAX_IMAGE_EDGE, 'source keeps more pixels than what is 
      'sanitizeHistory caps overlong q/a without dropping the entry');
   const exactQ = 'q'.repeat(cap);
   const exactA = 'a'.repeat(cap);
+  eq(R.makeEntry(longQ, longA, 6),
+     { q: 'q'.repeat(cap), a: 'a'.repeat(cap), ts: 6 }, 'makeEntry caps overlong q/a');
+  eq(R.makeEntry(exactQ, exactA, 7),
+     { q: exactQ, a: exactA, ts: 7 }, 'makeEntry exact-length q/a unchanged');
+  eq(R.makeEntry('通常の質問', '通常の回答', 8),
+     { q: '通常の質問', a: '通常の回答', ts: 8 }, 'makeEntry normal-length q/a unchanged');
   eq(R.sanitizeHistory([{ q: exactQ, a: exactA, ts: 8 }]),
      [{ q: exactQ, a: exactA, ts: 8 }], 'history text cap: exact-length q/a unchanged');
   const parsedLong = R.parseHistoryFile(JSON.stringify({
