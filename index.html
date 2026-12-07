@@ -251,6 +251,14 @@
       return true;
     } catch (e) { return false; }
   };
+  REKAI.storageRemove = function (getStorage, key) {
+    try {
+      var storage = typeof getStorage === 'function' ? getStorage() : getStorage;
+      if (!storage || typeof storage.removeItem !== 'function') return false;
+      storage.removeItem(key);
+      return true;
+    } catch (e) { return false; }
+  };
 
   /* ---------- settings ---------- */
   REKAI.normalizeEndpoint = function (raw) {
@@ -569,6 +577,25 @@
     }
     return REKAI.trimHistory(out);
   };
+  REKAI.HISTORY_CORRUPT_BACKUP_KEY = 'rekai.history.v1.corrupt-backup';
+  REKAI.parseStoredHistory = function (text) {
+    if (text === null || typeof text === 'undefined') return { ok: true, error: null, entries: [] };
+    if (typeof text !== 'string') return { ok: false, error: 'wrong-format', entries: [] };
+    var data;
+    try { data = JSON.parse(text); } catch (e) { return { ok: false, error: 'not-json', entries: [] }; }
+    if (!Array.isArray(data)) return { ok: false, error: 'wrong-format', entries: [] };
+    var out = [];
+    var invalid = 0;
+    for (var i = 0; i < data.length; i++) {
+      var e = data[i];
+      if (e && typeof e.q === 'string' && typeof e.a === 'string') {
+        out.push({ q: e.q.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), a: e.a.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
+      } else invalid++;
+    }
+    var entries = REKAI.trimHistory(out);
+    if (invalid) return { ok: false, error: 'invalid-entries', entries: entries };
+    return { ok: true, error: null, entries: entries };
+  };
   /* export / import: the user's own file, text only (same shape as stored history) */
   REKAI.HISTORY_FILE_FORMAT = 'rekai-history';
   REKAI.HISTORY_FILE_VERSION = 1;
@@ -678,6 +705,8 @@
       settingsSaved: '設定を保存しました。',
       storageReadFailed: 'ブラウザの保存領域を読めませんでした。設定と履歴はこの画面を閉じるまでだけ有効です。',
       storageSaveFailed: 'ブラウザの保存領域に書き込めませんでした。変更はこの画面を閉じると失われます。',
+      historyCorruptBackedUp: '保存されていた履歴が壊れていたため、読める部分だけで起動しました。元の値はこのブラウザ内の rekai.history.v1.corrupt-backup に退避しました。',
+      historyCorruptNoBackup: '保存されていた履歴が壊れています。読める部分だけで起動しましたが、元の値の退避に失敗しました。履歴を変更する前にブラウザの保存データを確認してください。',
       screenUnsupported: 'この環境では画面共有が使えません。代わりに「画像を選ぶ／撮る」から画像を取り込んでください。',
       screenFailed: '画面の取り込みに失敗しました：',
       imageFailed: '画像の読み込みに失敗しました：',
@@ -762,6 +791,8 @@
       settingsSaved: 'Settings saved.',
       storageReadFailed: 'Browser storage could not be read. Settings and history will only last until this page is closed.',
       storageSaveFailed: 'Browser storage could not be written. Changes will be lost when this page is closed.',
+      historyCorruptBackedUp: 'Saved history was corrupted, so only the readable entries were loaded. The original value was backed up in this browser as rekai.history.v1.corrupt-backup.',
+      historyCorruptNoBackup: 'Saved history is corrupted. Only the readable entries were loaded, and backing up the original value failed. Check the browser storage before changing the history.',
       screenUnsupported: 'Screen sharing is not available in this environment. Please use “Choose / take a picture” instead.',
       screenFailed: 'Screen capture failed: ',
       imageFailed: 'Could not load the image: ',
@@ -846,6 +877,8 @@
       settingsSaved: 'Ajustes guardados.',
       storageReadFailed: 'No se pudo leer el almacenamiento del navegador. Los ajustes y el historial solo durarán hasta cerrar esta página.',
       storageSaveFailed: 'No se pudo escribir en el almacenamiento del navegador. Los cambios se perderán al cerrar esta página.',
+      historyCorruptBackedUp: 'El historial guardado estaba dañado, así que solo se cargaron las entradas legibles. El valor original se copió en este navegador como rekai.history.v1.corrupt-backup.',
+      historyCorruptNoBackup: 'El historial guardado está dañado. Solo se cargaron las entradas legibles y no se pudo copiar el valor original. Revisa el almacenamiento del navegador antes de cambiar el historial.',
       screenUnsupported: 'Compartir pantalla no está disponible en este entorno. Usa «Elegir / hacer una foto».',
       screenFailed: 'La captura de pantalla falló: ',
       imageFailed: 'No se pudo cargar la imagen: ',
@@ -930,6 +963,8 @@
       settingsSaved: '设置已保存。',
       storageReadFailed: '无法读取浏览器存储。设置和历史记录仅在本页面关闭前有效。',
       storageSaveFailed: '无法写入浏览器存储。关闭本页面后，更改将丢失。',
+      historyCorruptBackedUp: '保存的历史记录已损坏，因此只加载了可读取的条目。原始值已在此浏览器中备份为 rekai.history.v1.corrupt-backup。',
+      historyCorruptNoBackup: '保存的历史记录已损坏。只加载了可读取的条目，而且原始值备份失败。更改历史记录前，请检查浏览器存储。',
       screenUnsupported: '此环境无法共享屏幕。请改用「选择／拍摄图片」。',
       screenFailed: '屏幕捕获失败：',
       imageFailed: '图片加载失败：',
@@ -1014,6 +1049,8 @@
       settingsSaved: '설정을 저장했습니다.',
       storageReadFailed: '브라우저 저장소를 읽지 못했습니다. 설정과 기록은 이 페이지를 닫기 전까지만 유지됩니다.',
       storageSaveFailed: '브라우저 저장소에 쓰지 못했습니다. 이 페이지를 닫으면 변경 사항이 사라집니다.',
+      historyCorruptBackedUp: '저장된 기록이 손상되어 읽을 수 있는 항목만 불러왔습니다. 원래 값은 이 브라우저에 rekai.history.v1.corrupt-backup 으로 백업했습니다.',
+      historyCorruptNoBackup: '저장된 기록이 손상되었습니다. 읽을 수 있는 항목만 불러왔지만 원래 값 백업에 실패했습니다. 기록을 변경하기 전에 브라우저 저장 데이터를 확인하세요.',
       screenUnsupported: '이 환경에서는 화면 공유를 쓸 수 없습니다. 대신 「이미지 선택／촬영」을 이용하세요.',
       screenFailed: '화면 가져오기 실패: ',
       imageFailed: '이미지를 불러오지 못했습니다: ',
@@ -1110,6 +1147,8 @@
 
   /* ---------- persistence (this device's browser only) ---------- */
   var storageReadFailed = false;
+  var corruptHistoryFound = false;
+  var corruptHistoryBackupFailed = false;
   function getStorage() { return localStorage; }
   function readStorage(key) {
     var r = R.storageGet(getStorage, key);
@@ -1117,6 +1156,21 @@
     return r.value;
   }
   function writeStorage(key, value) { return R.storageSet(getStorage, key, value); }
+  function removeStorage(key) { return R.storageRemove(getStorage, key); }
+  function backupCorruptHistory(raw) {
+    if (readStorage(R.HISTORY_CORRUPT_BACKUP_KEY) === raw) return true;
+    return writeStorage(R.HISTORY_CORRUPT_BACKUP_KEY, raw);
+  }
+  function loadStoredHistory() {
+    var raw = readStorage(LS_HISTORY);
+    if (!raw) { state.history = []; return; }
+    var parsed = R.parseStoredHistory(raw);
+    if (!parsed.ok) {
+      corruptHistoryFound = true;
+      corruptHistoryBackupFailed = !backupCorruptHistory(raw);
+    }
+    state.history = parsed.entries;
+  }
 
   function loadAll() {
     try {
@@ -1131,8 +1185,7 @@
         };
       }
     } catch (e) { /* corrupted storage: start clean rather than crash */ }
-    try { state.history = R.sanitizeHistory(JSON.parse(readStorage(LS_HISTORY) || '[]')); }
-    catch (e) { state.history = []; }
+    loadStoredHistory();
     var lang = readStorage(LS_LANG);
     if (!lang) {
       var nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
@@ -1806,7 +1859,8 @@
   els.stopSpeakBtn.addEventListener('click', stopSpeak);
   els.clearHistoryBtn.addEventListener('click', function () {
     state.history = [];
-    if (!saveHistory()) showError(t('storageSaveFailed'));
+    var backupRemoved = removeStorage(R.HISTORY_CORRUPT_BACKUP_KEY);
+    if (!saveHistory() || !backupRemoved) showError(t('storageSaveFailed'));
     renderHistory();
   });
   els.exportHistoryBtn.addEventListener('click', exportHistory);
@@ -1829,7 +1883,10 @@
 
   loadAll();
   applyI18n();
-  if (storageReadFailed) showError(t('storageReadFailed'));
+  var storageWarnings = [];
+  if (storageReadFailed) storageWarnings.push(t('storageReadFailed'));
+  if (corruptHistoryFound) storageWarnings.push(t(corruptHistoryBackupFailed ? 'historyCorruptNoBackup' : 'historyCorruptBackedUp'));
+  if (storageWarnings.length) showError(storageWarnings.join(' '));
   setImage(null);
   registerServiceWorker();
   if (R.parseSharedLaunch(location.search)) {
