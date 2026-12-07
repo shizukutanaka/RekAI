@@ -635,7 +635,7 @@
   REKAI.mergeHistory = function (existing, incoming) {
     var base = REKAI.sanitizeHistory(existing);
     var seen = {};
-    function key(e) { return e.ts + '\u0000' + e.q + '\u0000' + e.a; }
+    function key(e) { return JSON.stringify([e.ts, e.q, e.a]); }
     for (var i = 0; i < base.length; i++) seen[key(base[i])] = true;
     var added = [];
     var inc = REKAI.sanitizeHistory(incoming);

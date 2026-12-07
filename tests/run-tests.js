@@ -566,6 +566,15 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   const m3 = R.mergeHistory([], [null, 'nope', { q: 5, a: 'bad', ts: 1 }, { q: 'ok', a: 'good', ts: 10 }]);
   eq(m3.history, [{ q: 'ok', a: 'good', ts: 10 }], 'merge: invalid incoming entries dropped');
   eq(m3.added, 1, 'merge: invalid incoming entries not counted');
+  const nulPair = [
+    { q: 'x', a: 'y\u0000z', ts: 1000 },
+    { q: 'x\u0000y', a: 'z', ts: 1000 }
+  ];
+  const nulMerge = R.mergeHistory([], nulPair);
+  eq(nulMerge.added, 2, 'merge: NUL-containing distinct entries are not duplicates');
+  eq(nulMerge.history, nulPair, 'merge: NUL-containing distinct entries survive');
+  const nulRoundTrip = R.mergeHistory([], R.parseHistoryFile(R.exportHistory(nulPair)).entries);
+  eq(nulRoundTrip.history, nulPair, 'import: NUL-containing entries round-trip through export and merge');
   ok(/id="historyFileInput" type="file" accept="application\/json,\.json" hidden/.test(html), 'import file input present');
 }
 
