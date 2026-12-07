@@ -23,6 +23,33 @@ function ok(cond, name) {
 }
 function eq(a, b, name) { ok(JSON.stringify(a) === JSON.stringify(b), name + ' (got ' + JSON.stringify(a) + ')'); }
 
+function runPersistence(seed, after, storageOptions) {
+  const pStart = html.indexOf('  /* ---------- persistence');
+  const pEnd = html.indexOf('  /* ---------- status / errors', pStart);
+  if (pStart < 0 || pEnd < 0) throw new Error('persistence block not found');
+  const persistence = html.slice(pStart, pEnd);
+  const constants = "var LS_SETTINGS = 'rekai.settings.v1', LS_HISTORY = 'rekai.history.v1', LS_LANG = 'rekai.lang.v1';\n";
+  const map = new Map(Object.entries(seed || {}));
+  const failKeys = (storageOptions && storageOptions.failKeys) || {};
+  const writes = [];
+  const storage = {
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) {
+      writes.push([k, String(v)]);
+      if (failKeys[k]) throw new Error('denied');
+      map.set(k, String(v));
+    },
+    removeItem(k) { map.delete(k); }
+  };
+  const state = {
+    lang: 'ja',
+    settings: { preset: 'custom', endpoint: '', model: '', apiKey: '', confirmBeforeSend: true },
+    history: []
+  };
+  const src = constants + persistence + '\nloadAll();\nvar historyAfterLoad = state.history.slice();\nvar backupAfterLoad = map.get(R.HISTORY_CORRUPT_BACKUP_KEY);\n' + (after || '') + '\nreturn { state: state, historyAfterLoad: historyAfterLoad, backupAfterLoad: backupAfterLoad, storageReadFailed: storageReadFailed, corruptHistoryFound: corruptHistoryFound, corruptHistoryBackupFailed: corruptHistoryBackupFailed, values: Object.fromEntries(map), writes: writes };';
+  return new Function('R', 'state', 'localStorage', 'navigator', 'map', 'writes', src)(R, state, storage, { language: 'ja-JP' }, map, writes);
+}
+
 /* ---- identity / philosophy flags ---- */
 eq(R.version, '1.0.0', 'version');
 ok(R.config.singleFile && R.config.zeroDep && R.config.localFirst && R.config.zeroTelemetry, 'config flags');
@@ -59,7 +86,8 @@ eq(R.validateSettings(null).ok, false, 'null settings not ok');
   const good = {
     value: null,
     getItem(k) { return this.value; },
-    setItem(k, v) { this.value = v; }
+    setItem(k, v) { this.value = v; },
+    removeItem(k) { this.value = null; }
   };
   eq(R.storageGet(good, 'k'), { ok: true, value: null }, 'storageGet reads a missing value');
   good.value = 'stored';
@@ -68,7 +96,8 @@ eq(R.validateSettings(null).ok, false, 'null settings not ok');
   eq(good.value, 'new', 'storageSet writes the value');
   const throwing = {
     getItem(k) { throw new Error('denied'); },
-    setItem(k, v) { throw new Error('denied'); }
+    setItem(k, v) { throw new Error('denied'); },
+    removeItem(k) { throw new Error('denied'); }
   };
   eq(R.storageGet(throwing, 'k'), { ok: false, value: null }, 'storageGet catches getItem failure');
   eq(R.storageSet(throwing, 'k', 'v'), false, 'storageSet catches setItem failure');
@@ -76,14 +105,54 @@ eq(R.validateSettings(null).ok, false, 'null settings not ok');
   eq(R.storageSet(function () { throw new Error('denied'); }, 'k', 'v'), false, 'storageSet catches storage getter failure');
   eq(R.storageGet(null, 'k'), { ok: false, value: null }, 'storageGet rejects missing storage');
   eq(R.storageSet(null, 'k', 'v'), false, 'storageSet rejects missing storage');
+  eq(R.storageRemove(good, 'k'), true, 'storageRemove reports success');
+  eq(good.value, null, 'storageRemove removes the value');
+  eq(R.storageRemove(throwing, 'k'), false, 'storageRemove catches removeItem failure');
+  eq(R.storageRemove(function () { throw new Error('denied'); }, 'k'), false, 'storageRemove catches storage getter failure');
+  eq(R.storageRemove(null, 'k'), false, 'storageRemove rejects missing storage');
   ok(/var lang = readStorage\(LS_LANG\);/.test(html), 'language storage read uses the guarded path');
   ok(!/localStorage\.(?:getItem|setItem)\(/.test(html), 'app has no unguarded localStorage getItem/setItem calls');
   ok(/var saved = saveSettingsFromForm\(\);\s*if \(!els\.dlg\.open && saved\)/.test(html), 'detected settings do not overwrite a storage failure');
   for (const lang of R.LANGS) {
     ok(R.t(lang, 'storageReadFailed') !== 'storageReadFailed', 'storageReadFailed text in ' + lang);
     ok(R.t(lang, 'storageSaveFailed') !== 'storageSaveFailed', 'storageSaveFailed text in ' + lang);
+    ok(R.t(lang, 'historyCorruptBackedUp') !== 'historyCorruptBackedUp', 'historyCorruptBackedUp text in ' + lang);
+    ok(R.t(lang, 'historyCorruptNoBackup') !== 'historyCorruptNoBackup', 'historyCorruptNoBackup text in ' + lang);
   }
 }
+
+
+{
+  const broken = '[{"q":"important question","a":"important answer","ts":1';
+  const overwritten = runPersistence({ 'rekai.history.v1': broken }, "state.history.push({q:'new',a:'new',ts:2}); saveHistory();");
+  eq(overwritten.historyAfterLoad, [], 'corrupt history probe: truncated JSON initializes empty');
+  eq(overwritten.backupAfterLoad, broken, 'corrupt history probe: truncated JSON is backed up before initialization');
+  eq(overwritten.corruptHistoryFound, true, 'corrupt history probe: corruption is detected');
+  eq(overwritten.corruptHistoryBackupFailed, false, 'corrupt history probe: backup write succeeds');
+  eq(overwritten.values['rekai.history.v1'], JSON.stringify([{ q: 'new', a: 'new', ts: 2 }]), 'corrupt history probe: ordinary save can replace the damaged original');
+  eq(overwritten.values[R.HISTORY_CORRUPT_BACKUP_KEY], broken, 'corrupt history regression: original bytes survive the later overwrite in the backup');
+
+  const valid = JSON.stringify([{ q: 'q', a: 'a', ts: 1 }]);
+  const clean = runPersistence({ 'rekai.history.v1': valid });
+  eq(clean.historyAfterLoad, [{ q: 'q', a: 'a', ts: 1 }], 'stored history probe: valid history loads');
+  eq(clean.corruptHistoryFound, false, 'stored history probe: valid history is not flagged corrupt');
+  ok(!Object.prototype.hasOwnProperty.call(clean.values, R.HISTORY_CORRUPT_BACKUP_KEY), 'stored history probe: valid history creates no backup');
+
+  const mixedRaw = JSON.stringify([{ q: 'valid', a: 'valid', ts: 1 }, null, { q: 42, a: 'bad', ts: 2 }]);
+  const mixed = runPersistence({ 'rekai.history.v1': mixedRaw });
+  eq(mixed.historyAfterLoad, [{ q: 'valid', a: 'valid', ts: 1 }], 'corrupt history probe: valid entries are kept from a mixed array');
+  eq(mixed.backupAfterLoad, mixedRaw, 'corrupt history regression: mixed invalid array is backed up');
+  eq(mixed.corruptHistoryFound, true, 'corrupt history probe: mixed invalid array is detected');
+
+  const noBackup = runPersistence({ 'rekai.history.v1': broken }, '', { failKeys: { 'rekai.history.v1.corrupt-backup': true } });
+  eq(noBackup.corruptHistoryBackupFailed, true, 'corrupt history probe: backup write failure is detected');
+  eq(noBackup.values['rekai.history.v1'], broken, 'corrupt history regression: failed backup does not destroy the damaged original');
+
+  const removed = runPersistence({ 'rekai.history.v1': broken, 'rekai.history.v1.corrupt-backup': broken }, "removeStorage(R.HISTORY_CORRUPT_BACKUP_KEY);");
+  ok(!Object.prototype.hasOwnProperty.call(removed.values, R.HISTORY_CORRUPT_BACKUP_KEY), 'corrupt history privacy: explicit removal can delete the backup');
+}
+ok(/clearHistoryBtn\.addEventListener\('click', function \(\) \{[\s\S]{0,180}removeStorage\(R\.HISTORY_CORRUPT_BACKUP_KEY\)/.test(html), 'clear history wiring removes the corruption backup');
+ok(/corruptHistoryFound/.test(html) && /historyCorruptBackedUp/.test(html) && /historyCorruptNoBackup/.test(html), 'startup wires corrupt-history visibility');
 
 /* ---- chat URL & headers ---- */
 eq(R.buildChatUrl('http://localhost:8080/v1'), 'http://localhost:8080/v1/chat/completions', 'chat url appended');
@@ -255,6 +324,15 @@ ok(R.MAX_SOURCE_EDGE > R.MAX_IMAGE_EDGE, 'source keeps more pixels than what is 
   eq(R.sanitizeHistory([{ q: 'inf', a: 'b', ts: Infinity }, { q: 'ninf', a: 'b', ts: -Infinity }, { q: 'nan', a: 'b', ts: NaN }]),
      [{ q: 'inf', a: 'b', ts: 0 }, { q: 'ninf', a: 'b', ts: 0 }, { q: 'nan', a: 'b', ts: 0 }], 'sanitizeHistory normalizes non-finite ts');
   eq(R.sanitizeHistory({}), [], 'sanitizeHistory non-array');
+  eq(R.parseStoredHistory(null), { ok: true, error: null, entries: [] }, 'stored history parse: missing value is empty, not corrupt');
+  eq(R.parseStoredHistory('[]'), { ok: true, error: null, entries: [] }, 'stored history parse: empty array');
+  const storedValid = JSON.stringify([{ q: 'q', a: 'a', ts: 1 }]);
+  eq(R.parseStoredHistory(storedValid), { ok: true, error: null, entries: [{ q: 'q', a: 'a', ts: 1 }] }, 'stored history parse: valid entries');
+  const truncated = R.parseStoredHistory('[{"q":"important"');
+  eq(truncated, { ok: false, error: 'not-json', entries: [] }, 'stored history parse: truncated JSON');
+  eq(R.parseStoredHistory('{}'), { ok: false, error: 'wrong-format', entries: [] }, 'stored history parse: wrong root type');
+  eq(R.parseStoredHistory(JSON.stringify([{ q: 'valid', a: 'valid', ts: 1 }, null, { q: 42, a: 'bad', ts: 2 }])),
+     { ok: false, error: 'invalid-entries', entries: [{ q: 'valid', a: 'valid', ts: 1 }] }, 'stored history parse: invalid entries are corruption but valid entries survive');
   eq(R.MAX_HISTORY_TEXT_LENGTH, 10000, 'history text cap: constant');
   const cap = 10000;
   const longQ = 'q'.repeat(cap + 1);
