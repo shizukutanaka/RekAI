@@ -532,7 +532,9 @@
 
   /* ---------- history (device-local only; stores text, never the image) ---------- */
   REKAI.makeEntry = function (q, a, ts) {
-    return { q: String(q == null ? '' : q), a: String(a == null ? '' : a), ts: typeof ts === 'number' && isFinite(ts) ? ts : Date.now() };
+    var qText = String(q == null ? '' : q);
+    var aText = String(a == null ? '' : a);
+    return { q: qText.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), a: aText.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof ts === 'number' && isFinite(ts) ? ts : Date.now() };
   };
   REKAI.trimHistory = function (list, max) {
     if (!Array.isArray(list)) return [];
