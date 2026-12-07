@@ -54,6 +54,37 @@ eq(R.validateSettings({ endpoint: 'https://api.openai.com/v1', model: ' ' }).err
 eq(R.validateSettings({}).errors, ['endpoint-required', 'model-required'], 'both missing');
 eq(R.validateSettings(null).ok, false, 'null settings not ok');
 
+/* ---- guarded storage access: localStorage itself may throw ---- */
+{
+  const good = {
+    value: null,
+    getItem(k) { return this.value; },
+    setItem(k, v) { this.value = v; }
+  };
+  eq(R.storageGet(good, 'k'), { ok: true, value: null }, 'storageGet reads a missing value');
+  good.value = 'stored';
+  eq(R.storageGet(good, 'k'), { ok: true, value: 'stored' }, 'storageGet reads a stored value');
+  eq(R.storageSet(good, 'k', 'new'), true, 'storageSet reports success');
+  eq(good.value, 'new', 'storageSet writes the value');
+  const throwing = {
+    getItem(k) { throw new Error('denied'); },
+    setItem(k, v) { throw new Error('denied'); }
+  };
+  eq(R.storageGet(throwing, 'k'), { ok: false, value: null }, 'storageGet catches getItem failure');
+  eq(R.storageSet(throwing, 'k', 'v'), false, 'storageSet catches setItem failure');
+  eq(R.storageGet(function () { throw new Error('denied'); }, 'k'), { ok: false, value: null }, 'storageGet catches storage getter failure');
+  eq(R.storageSet(function () { throw new Error('denied'); }, 'k', 'v'), false, 'storageSet catches storage getter failure');
+  eq(R.storageGet(null, 'k'), { ok: false, value: null }, 'storageGet rejects missing storage');
+  eq(R.storageSet(null, 'k', 'v'), false, 'storageSet rejects missing storage');
+  ok(/var lang = readStorage\(LS_LANG\);/.test(html), 'language storage read uses the guarded path');
+  ok(!/localStorage\.(?:getItem|setItem)\(/.test(html), 'app has no unguarded localStorage getItem/setItem calls');
+  ok(/var saved = saveSettingsFromForm\(\);\s*if \(!els\.dlg\.open && saved\)/.test(html), 'detected settings do not overwrite a storage failure');
+  for (const lang of R.LANGS) {
+    ok(R.t(lang, 'storageReadFailed') !== 'storageReadFailed', 'storageReadFailed text in ' + lang);
+    ok(R.t(lang, 'storageSaveFailed') !== 'storageSaveFailed', 'storageSaveFailed text in ' + lang);
+  }
+}
+
 /* ---- chat URL & headers ---- */
 eq(R.buildChatUrl('http://localhost:8080/v1'), 'http://localhost:8080/v1/chat/completions', 'chat url appended');
 eq(R.buildChatUrl('http://localhost:8080/v1/'), 'http://localhost:8080/v1/chat/completions', 'chat url with trailing slash');
