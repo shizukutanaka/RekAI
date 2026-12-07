@@ -224,6 +224,27 @@ ok(R.MAX_SOURCE_EDGE > R.MAX_IMAGE_EDGE, 'source keeps more pixels than what is 
   eq(R.sanitizeHistory([{ q: 'inf', a: 'b', ts: Infinity }, { q: 'ninf', a: 'b', ts: -Infinity }, { q: 'nan', a: 'b', ts: NaN }]),
      [{ q: 'inf', a: 'b', ts: 0 }, { q: 'ninf', a: 'b', ts: 0 }, { q: 'nan', a: 'b', ts: 0 }], 'sanitizeHistory normalizes non-finite ts');
   eq(R.sanitizeHistory({}), [], 'sanitizeHistory non-array');
+  eq(R.MAX_HISTORY_TEXT_LENGTH, 10000, 'history text cap: constant');
+  const cap = 10000;
+  const longQ = 'q'.repeat(cap + 1);
+  const longA = 'a'.repeat(cap + 1);
+  const capped = R.sanitizeHistory([{ q: longQ, a: longA, ts: 7 }]);
+  ok(capped.length === 1 && capped[0].ts === 7 &&
+     capped[0].q === 'q'.repeat(cap) && capped[0].a === 'a'.repeat(cap),
+     'sanitizeHistory caps overlong q/a without dropping the entry');
+  const exactQ = 'q'.repeat(cap);
+  const exactA = 'a'.repeat(cap);
+  eq(R.sanitizeHistory([{ q: exactQ, a: exactA, ts: 8 }]),
+     [{ q: exactQ, a: exactA, ts: 8 }], 'history text cap: exact-length q/a unchanged');
+  const parsedLong = R.parseHistoryFile(JSON.stringify({
+    format: 'rekai-history', version: 1,
+    entries: [{ q: longQ, a: longA, ts: 9 }]
+  }));
+  ok(parsedLong.ok && parsedLong.entries.length === 1 && parsedLong.entries[0].ts === 9 &&
+     parsedLong.entries[0].q === 'q'.repeat(cap) && parsedLong.entries[0].a === 'a'.repeat(cap),
+     'parseHistoryFile caps overlong q/a without dropping the entry');
+  const normal = [{ q: '通常の質問', a: '通常の回答', ts: 42 }];
+  eq(R.parseHistoryFile(R.exportHistory(normal)).entries, normal, 'history text cap: normal entries round-trip unchanged');
 }
 
 /* ---- i18n completeness ---- */
