@@ -213,6 +213,7 @@
   REKAI.config = { singleFile: true, zeroDep: true, localFirst: true, zeroTelemetry: true };
   REKAI.MAX_IMAGE_EDGE = 1280;
   REKAI.MAX_HISTORY = 50;
+  REKAI.MAX_HISTORY_TEXT_LENGTH = 10000;
   REKAI.HISTORY_CONTEXT_TURNS = 3;
   REKAI.REQUEST_TIMEOUT_MS = 120000;
 
@@ -544,7 +545,7 @@
     for (var i = 0; i < parsed.length; i++) {
       var e = parsed[i];
       if (e && typeof e.q === 'string' && typeof e.a === 'string') {
-        out.push({ q: e.q, a: e.a, ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
+        out.push({ q: e.q.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), a: e.a.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
       }
     }
     return REKAI.trimHistory(out);
@@ -580,7 +581,7 @@
     var out = [];
     for (var i = 0; i < raw.length; i++) {
       var e = raw[i];
-      if (e && typeof e.q === 'string' && typeof e.a === 'string') out.push({ q: e.q, a: e.a, ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
+      if (e && typeof e.q === 'string' && typeof e.a === 'string') out.push({ q: e.q.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), a: e.a.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
     }
     if (raw.length && !out.length) return { ok: false, error: 'wrong-format' };
     return { ok: true, entries: out };
