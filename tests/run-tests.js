@@ -644,6 +644,16 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   ok(!R.shareImageAcceptable(null), 'share image cap: null rejected');
 }
 
+/* ---- direct image intake: picker and paste reach the same capped entry ---- */
+{
+  ok(/els\.fileInput\.addEventListener\('change', function \(\) \{\s*if \(els\.fileInput\.files && els\.fileInput\.files\[0\]\) takeImageBlob\(els\.fileInput\.files\[0\]\);/.test(html),
+     'direct intake: file picker feeds takeImageBlob');
+  ok(/if \(f\) \{ takeImageBlob\(f\); ev\.preventDefault\(\); \}/.test(html),
+     'direct intake: paste feeds takeImageBlob');
+  ok(/function takeImageBlob\(blob\) \{\s*if \(!R\.shareImageAcceptable\(blob\)\) \{\s*showError\(t\('imageFailed'\) \+ t\(imageRejectionKey\(blob\)\)\);\s*return;\s*\}\s*blobToSource\(blob\)/.test(html),
+     'direct intake: takeImageBlob rejects unacceptable blobs before decoding');
+}
+
 /* ---- share intake: service worker contract ---- */
 {
   const swPath = path.join(__dirname, '..', 'sw.js');

@@ -732,6 +732,10 @@
       screenUnsupported: 'この環境では画面共有が使えません。代わりに「画像を選ぶ／撮る」から画像を取り込んでください。',
       screenFailed: '画面の取り込みに失敗しました：',
       imageFailed: '画像の読み込みに失敗しました：',
+      imageRejectedInvalid: '画像データとして認識できませんでした。',
+      imageRejectedEmpty: '画像データが空です。',
+      imageRejectedTooLarge: '画像が 20 MiB を超えています。20 MiB 以下の画像を選んでください。',
+      imageRejectedType: '画像ファイルではありません。画像ファイルを選んでください。',
       imageReady: '画像を取り込みました。',
       cropSelect: '範囲を選ぶ', cropReset: '全体に戻す',
       cropHint: '画像の上で、送りたい部分をドラッグして囲んでください。送られるのは囲んだ範囲だけです。',
@@ -820,6 +824,10 @@
       screenUnsupported: 'Screen sharing is not available in this environment. Please use “Choose / take a picture” instead.',
       screenFailed: 'Screen capture failed: ',
       imageFailed: 'Could not load the image: ',
+      imageRejectedInvalid: 'The image data could not be recognized.',
+      imageRejectedEmpty: 'The image data is empty.',
+      imageRejectedTooLarge: 'The image is larger than 20 MiB. Choose an image up to 20 MiB.',
+      imageRejectedType: 'The selected file is not an image. Choose an image file.',
       imageReady: 'Image captured.',
       cropSelect: 'Select area', cropReset: 'Use whole image',
       cropHint: 'Drag over the image to select the part to send. Only the selected area is sent.',
@@ -908,6 +916,10 @@
       screenUnsupported: 'Compartir pantalla no está disponible en este entorno. Usa «Elegir / hacer una foto».',
       screenFailed: 'La captura de pantalla falló: ',
       imageFailed: 'No se pudo cargar la imagen: ',
+      imageRejectedInvalid: 'No se reconoció el contenido como datos de imagen.',
+      imageRejectedEmpty: 'Los datos de la imagen están vacíos.',
+      imageRejectedTooLarge: 'La imagen supera 20 MiB. Elige una imagen de hasta 20 MiB.',
+      imageRejectedType: 'El archivo elegido no es una imagen. Elige un archivo de imagen.',
       imageReady: 'Imagen capturada.',
       cropSelect: 'Seleccionar área', cropReset: 'Usar imagen completa',
       cropHint: 'Arrastra sobre la imagen para elegir la parte que se enviará. Solo se envía el área seleccionada.',
@@ -996,6 +1008,10 @@
       screenUnsupported: '此环境无法共享屏幕。请改用「选择／拍摄图片」。',
       screenFailed: '屏幕捕获失败：',
       imageFailed: '图片加载失败：',
+      imageRejectedInvalid: '无法识别为图片数据。',
+      imageRejectedEmpty: '图片数据为空。',
+      imageRejectedTooLarge: '图片超过 20 MiB。请选择不超过 20 MiB 的图片。',
+      imageRejectedType: '所选文件不是图片。请选择图片文件。',
       imageReady: '图片已捕获。',
       cropSelect: '选择区域', cropReset: '使用整张图片',
       cropHint: '在图片上拖动，框选要发送的部分。只会发送框选的区域。',
@@ -1084,6 +1100,10 @@
       screenUnsupported: '이 환경에서는 화면 공유를 쓸 수 없습니다. 대신 「이미지 선택／촬영」을 이용하세요.',
       screenFailed: '화면 가져오기 실패: ',
       imageFailed: '이미지를 불러오지 못했습니다: ',
+      imageRejectedInvalid: '이미지 데이터로 인식할 수 없습니다.',
+      imageRejectedEmpty: '이미지 데이터가 비어 있습니다.',
+      imageRejectedTooLarge: '이미지가 20 MiB를 초과합니다. 20 MiB 이하의 이미지를 선택하세요.',
+      imageRejectedType: '선택한 파일은 이미지가 아닙니다. 이미지 파일을 선택하세요.',
       imageReady: '이미지를 가져왔습니다.',
       cropSelect: '영역 선택', cropReset: '전체 이미지 사용',
       cropHint: '이미지 위를 드래그해 보낼 부분을 선택하세요. 선택한 영역만 전송됩니다.',
@@ -1319,7 +1339,18 @@
       img.src = url;
     });
   }
+  function imageRejectionKey(blob) {
+    if (!blob || typeof blob !== 'object' || typeof blob.size !== 'number') return 'imageRejectedInvalid';
+    if (blob.size <= 0) return 'imageRejectedEmpty';
+    if (blob.size > R.MAX_SHARE_IMAGE_BYTES) return 'imageRejectedTooLarge';
+    if (typeof blob.type !== 'string' || blob.type.indexOf('image/') !== 0) return 'imageRejectedType';
+    return 'imageRejectedInvalid';
+  }
   function takeImageBlob(blob) {
+    if (!R.shareImageAcceptable(blob)) {
+      showError(t('imageFailed') + t(imageRejectionKey(blob)));
+      return;
+    }
     blobToSource(blob).then(function (cv) {
       setSource(cv); clearStatus(); showStatus(t('imageReady'), 'info');
     }).catch(function (e) { showError(t('imageFailed') + (e && e.message ? e.message : String(e))); });
