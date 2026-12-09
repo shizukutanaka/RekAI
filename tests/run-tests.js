@@ -576,6 +576,27 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   const nulRoundTrip = R.mergeHistory([], R.parseHistoryFile(R.exportHistory(nulPair)).entries);
   eq(nulRoundTrip.history, nulPair, 'import: NUL-containing entries round-trip through export and merge');
   ok(/id="historyFileInput" type="file" accept="application\/json,\.json" hidden/.test(html), 'import file input present');
+  /* parse count bound: parseHistoryFile intentionally returns all valid
+     entries (no count cap at parse); the MAX_HISTORY bound is applied by
+     the only consumer, mergeHistory. The byte cap (MAX_HISTORY_FILE_BYTES)
+     is what bounds parse/merge cost. Pin both halves of that contract. */
+  const bulk = []; for (let i = 0; i < 5000; i++) bulk.push(R.makeEntry('bulk' + i, 'a', i));
+  const bulkText = JSON.stringify({ format: 'rekai-history', version: 1, entries: bulk });
+  const bulkParsed = R.parseHistoryFile(bulkText);
+  eq(bulkParsed.entries.length, 5000, 'import: parse returns all valid entries (no count cap at parse)');
+  const bulkMerged = R.mergeHistory([], bulkParsed.entries);
+  eq(bulkMerged.history.length, R.MAX_HISTORY, 'import: merge of an over-cap file is trimmed to MAX_HISTORY');
+  eq(bulkMerged.history[bulkMerged.history.length - 1].q, 'bulk4999', 'import: merge of an over-cap file keeps the newest entries');
+  const minimal = []; let mi = 0, minimalBytes = 60;
+  while (minimalBytes < R.MAX_HISTORY_FILE_BYTES - 40) {
+    const e = { q: String(mi), a: '', ts: mi };
+    minimal.push(e); minimalBytes += JSON.stringify(e).length + 1; mi++;
+  }
+  const minimalParsed = R.parseHistoryFile(JSON.stringify({ format: 'rekai-history', version: 1, entries: minimal }));
+  ok(minimalParsed.ok && minimalParsed.entries.length === minimal.length && minimal.length > 100000,
+     'import: maximal minimal-entry file under the byte cap parses fully (' + minimal.length + ' entries)');
+  eq(R.mergeHistory([], minimalParsed.entries).history.length, R.MAX_HISTORY,
+     'import: maximal minimal-entry file merges down to MAX_HISTORY');
 }
 
 /* ---- share intake image size cap ---- */

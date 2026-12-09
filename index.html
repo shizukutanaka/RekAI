@@ -612,6 +612,16 @@
     function p2(n) { return (n < 10 ? '0' : '') + n; }
     return 'rekai-history-' + d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + '.json';
   };
+  /* parseHistoryFile deliberately returns every valid entry without a
+     count cap: the count bound lives in the consumer (mergeHistory ->
+     sanitizeHistory -> trimHistory to MAX_HISTORY), the same split as
+     parseStoredHistory. Cost stays bounded because the byte cap above
+     (MAX_HISTORY_FILE_BYTES, also pre-checked on file.size by the import
+     handler) limits how many entries a file can carry; measured worst
+     case (~160k minimal distinct entries in a 5 MiB file) parses and
+     merges in about a second. Do not add a count cap here: truncating
+     at parse time would drop entries before mergeHistory can dedupe
+     and would silently lose distinct imported entries. */
   REKAI.parseHistoryFile = function (text) {
     if (typeof text !== 'string' || !text) return { ok: false, error: 'empty' };
     if (text.length > REKAI.MAX_HISTORY_FILE_BYTES) return { ok: false, error: 'too-large' };
