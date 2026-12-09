@@ -599,6 +599,38 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
      'import: maximal minimal-entry file merges down to MAX_HISTORY');
 }
 
+/* ---- import display count: kept vs added ----
+   mergeHistory.added counts distinct new entries before the MAX_HISTORY
+   trim; kept counts how many of them survive into the final history.
+   The import status displays kept (with added alongside) whenever the
+   two differ, so it never claims entries the history does not hold. */
+{
+  const seq = function (prefix, n, ts0) {
+    const out = [];
+    for (let i = 0; i < n; i++) out.push(R.makeEntry(prefix + i, 'a', ts0 + i));
+    return out;
+  };
+  const noTrim = R.mergeHistory(seq('k', 3, 100), seq('n', 2, 200));
+  eq(noTrim.added, 2, 'kept: added counts distinct new entries');
+  eq(noTrim.kept, 2, 'kept: equals added when nothing is trimmed');
+  const full = R.mergeHistory([], seq('m', 80, 1000));
+  eq(full.kept, full.added, 'kept: equals added for an over-cap file into an empty history');
+  eq(full.kept, R.MAX_HISTORY, 'kept: over-cap file into empty history keeps MAX_HISTORY');
+  const allOlder = R.mergeHistory(seq('e', 50, 10000), seq('o', 30, 1));
+  eq(allOlder.added, 30, 'kept: older distinct entries still count as added');
+  eq(allOlder.kept, 0, 'kept: zero when every imported entry sorts older than a full history');
+  eq(allOlder.history, seq('e', 50, 10000), 'kept: history unchanged when nothing imported survives');
+  const mixed = R.mergeHistory(seq('f', 40, 1000), seq('g', 15, 10).concat(seq('h', 15, 9000)));
+  eq(mixed.added, 30, 'kept: mixed file counts all distinct new entries as added');
+  eq(mixed.kept, 15, 'kept: only the newer half of a mixed file survives the trim');
+  const displaced = R.mergeHistory(seq('i', 30, 5000), seq('j', 80, 1000));
+  eq(displaced.added, 50, 'kept: added is bounded by the sanitized incoming list');
+  eq(displaced.kept, 20, 'kept: only the newest imported entries survive against a newer existing history');
+  ok(/merged\.kept === merged\.added/.test(html) &&
+     /t\('historyImported'\) \+ merged\.kept \+ t\('historyImportKeptOf'\) \+ merged\.added \+ t\('historyImportKeptTail'\)/.test(html),
+     'import display: status shows kept with added when the trim dropped imported entries');
+}
+
 /* ---- share intake image size cap ---- */
 {
   eq(R.MAX_SHARE_IMAGE_BYTES, 20 * 1024 * 1024, 'share image cap: 20 MiB');
