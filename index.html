@@ -655,7 +655,17 @@
     }
     var all = base.concat(added).map(function (e, idx) { return { e: e, idx: idx }; });
     all.sort(function (x, y) { return (x.e.ts - y.e.ts) || (x.idx - y.idx); });
-    return { history: REKAI.trimHistory(all.map(function (x) { return x.e; })), added: added.length };
+    var finalHistory = REKAI.trimHistory(all.map(function (x) { return x.e; }));
+    /* kept counts how many of the added entries actually survive the
+       MAX_HISTORY trim into the final history. added alone overstates
+       the result whenever the trim drops imported entries (they sort
+       older than what is already kept), so the import display shows
+       kept whenever it differs from added. */
+    var finalKeys = {};
+    for (var n = 0; n < finalHistory.length; n++) finalKeys[key(finalHistory[n])] = true;
+    var kept = 0;
+    for (var p = 0; p < added.length; p++) if (finalKeys[key(added[p])]) kept++;
+    return { history: finalHistory, added: added.length, kept: kept };
   };
 
   /* ---------- i18n ---------- */
@@ -682,6 +692,8 @@
       historyExported: '履歴をファイルに書き出しました。件数: ',
       historyNothingToExport: '書き出す履歴がありません。',
       historyImported: '履歴を読み込みました。追加した件数: ',
+      historyImportKeptOf: '（新しい履歴 ',
+      historyImportKeptTail: ' 件のうち、残りは保持上限のため残りませんでした）',
       historyImportNone: '新しく追加する履歴はありませんでした（すべて登録済みです）。',
       historyImportBad: 'RekAI の履歴ファイルとして読み込めませんでした。',
       privacyNote: 'プライバシー：画像と質問は、あなたが設定した接続先（AI）にだけ送られます。履歴と設定はこの端末のブラウザ内にのみ保存され、作成者を含む第三者へは一切送られません。',
@@ -768,6 +780,8 @@
       historyExported: 'History exported to a file. Entries: ',
       historyNothingToExport: 'There is no history to export.',
       historyImported: 'History imported. Entries added: ',
+      historyImportKeptOf: ' (of ',
+      historyImportKeptTail: ' new entries; the rest were not kept at the history cap)',
       historyImportNone: 'Nothing new to add (every entry is already here).',
       historyImportBad: 'This file could not be read as a RekAI history file.',
       privacyNote: 'Privacy: your image and question are sent only to the AI endpoint you configure. History and settings are stored only in this browser on this device — never sent to the developer or any third party.',
@@ -854,6 +868,8 @@
       historyExported: 'Historial exportado a un archivo. Entradas: ',
       historyNothingToExport: 'No hay historial para exportar.',
       historyImported: 'Historial importado. Entradas añadidas: ',
+      historyImportKeptOf: ' (de ',
+      historyImportKeptTail: ' entradas nuevas; el resto no se conservó por el límite del historial)',
       historyImportNone: 'No hay nada nuevo que añadir (todas las entradas ya están aquí).',
       historyImportBad: 'No se pudo leer este archivo como historial de RekAI.',
       privacyNote: 'Privacidad: tu imagen y tu pregunta se envían solo al servicio de IA que configures. El historial y los ajustes se guardan solo en este navegador, en este dispositivo; nunca se envían al desarrollador ni a terceros.',
@@ -940,6 +956,8 @@
       historyExported: '已将历史导出到文件。条数：',
       historyNothingToExport: '没有可导出的历史。',
       historyImported: '已导入历史。新增条数：',
+      historyImportKeptOf: '（新历史共 ',
+      historyImportKeptTail: ' 条，其余因历史条数上限未保留）',
       historyImportNone: '没有需要新增的历史（全部已存在）。',
       historyImportBad: '无法将此文件读取为 RekAI 历史文件。',
       privacyNote: '隐私：图片和问题只会发送到你自己设置的 AI 服务地址。历史和设置只保存在本设备的浏览器中，绝不会发送给开发者或任何第三方。',
@@ -1026,6 +1044,8 @@
       historyExported: '기록을 파일로 내보냈습니다. 건수: ',
       historyNothingToExport: '내보낼 기록이 없습니다.',
       historyImported: '기록을 가져왔습니다. 추가한 건수: ',
+      historyImportKeptOf: ' (새 기록 ',
+      historyImportKeptTail: '건 중 나머지는 보관 상한 때문에 남지 않았습니다)',
       historyImportNone: '새로 추가할 기록이 없습니다(모두 이미 있습니다).',
       historyImportBad: '이 파일을 RekAI 기록 파일로 읽을 수 없습니다.',
       privacyNote: '개인정보: 이미지와 질문은 당신이 설정한 AI 접속처에만 전송됩니다. 기록과 설정은 이 기기의 브라우저 안에만 저장되며, 제작자를 포함한 제3자에게는 절대 전송되지 않습니다.',
@@ -1593,7 +1613,14 @@
       state.history = merged.history;
       var saved = saveHistory();
       renderHistory();
-      if (saved) showStatus(t('historyImported') + merged.added, 'info');
+      if (saved) {
+        /* merged.added counts distinct new entries before the MAX_HISTORY
+           trim; when the trim dropped some of them, report how many
+           actually remain (kept) alongside how many were new, so the
+           status never claims entries the history does not hold. */
+        if (merged.kept === merged.added) showStatus(t('historyImported') + merged.added, 'info');
+        else showStatus(t('historyImported') + merged.kept + t('historyImportKeptOf') + merged.added + t('historyImportKeptTail'), 'info');
+      }
       else showError(t('storageSaveFailed'));
     }).catch(function () { showError(t('historyImportBad')); });
   }
