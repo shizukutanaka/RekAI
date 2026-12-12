@@ -217,6 +217,18 @@
   REKAI.HISTORY_CONTEXT_TURNS = 3;
   REKAI.REQUEST_TIMEOUT_MS = 120000;
 
+  /* Truncates a string to at most max UTF-16 code units without splitting
+     a surrogate pair: when the cut would leave a lone high surrogate at
+     the end, that unit is dropped (result is max-1 units). */
+  REKAI.truncateText = function (s, max) {
+    var str = String(s == null ? '' : s);
+    if (str.length <= max) return str;
+    var cut = str.slice(0, max);
+    var last = cut.charCodeAt(cut.length - 1);
+    if (last >= 0xD800 && last <= 0xDBFF) cut = cut.slice(0, -1);
+    return cut;
+  };
+
   /* ---------- presets: the AI endpoint is always the user's own ---------- */
   REKAI.PRESETS = [
     { id: 'custom',   name: { ja: 'カスタム', en: 'Custom', es: 'Personalizado', zh: '自定义', ko: '사용자 지정' },
@@ -552,14 +564,14 @@
       if (typeof v === 'string' && v.trim()) parts.push(v.trim());
     });
     var joined = parts.join('\n');
-    return joined.length > REKAI.SHARE_QUESTION_MAX ? joined.slice(0, REKAI.SHARE_QUESTION_MAX) : joined;
+    return REKAI.truncateText(joined, REKAI.SHARE_QUESTION_MAX);
   };
 
   /* ---------- history (device-local only; stores text, never the image) ---------- */
   REKAI.makeEntry = function (q, a, ts) {
     var qText = String(q == null ? '' : q);
     var aText = String(a == null ? '' : a);
-    return { q: qText.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), a: aText.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof ts === 'number' && isFinite(ts) ? ts : Date.now() };
+    return { q: REKAI.truncateText(qText, REKAI.MAX_HISTORY_TEXT_LENGTH), a: REKAI.truncateText(aText, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof ts === 'number' && isFinite(ts) ? ts : Date.now() };
   };
   REKAI.trimHistory = function (list, max) {
     if (!Array.isArray(list)) return [];
@@ -572,7 +584,7 @@
     for (var i = 0; i < parsed.length; i++) {
       var e = parsed[i];
       if (e && typeof e.q === 'string' && typeof e.a === 'string') {
-        out.push({ q: e.q.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), a: e.a.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
+        out.push({ q: REKAI.truncateText(e.q, REKAI.MAX_HISTORY_TEXT_LENGTH), a: REKAI.truncateText(e.a, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
       }
     }
     return REKAI.trimHistory(out);
@@ -589,7 +601,7 @@
     for (var i = 0; i < data.length; i++) {
       var e = data[i];
       if (e && typeof e.q === 'string' && typeof e.a === 'string') {
-        out.push({ q: e.q.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), a: e.a.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
+        out.push({ q: REKAI.truncateText(e.q, REKAI.MAX_HISTORY_TEXT_LENGTH), a: REKAI.truncateText(e.a, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
       } else invalid++;
     }
     var entries = REKAI.trimHistory(out);
@@ -637,7 +649,7 @@
     var out = [];
     for (var i = 0; i < raw.length; i++) {
       var e = raw[i];
-      if (e && typeof e.q === 'string' && typeof e.a === 'string') out.push({ q: e.q.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), a: e.a.slice(0, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
+      if (e && typeof e.q === 'string' && typeof e.a === 'string') out.push({ q: REKAI.truncateText(e.q, REKAI.MAX_HISTORY_TEXT_LENGTH), a: REKAI.truncateText(e.a, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
     }
     if (raw.length && !out.length) return { ok: false, error: 'wrong-format' };
     return { ok: true, entries: out };

@@ -360,6 +360,29 @@ ok(R.MAX_SOURCE_EDGE > R.MAX_IMAGE_EDGE, 'source keeps more pixels than what is 
      'parseHistoryFile caps overlong q/a without dropping the entry');
   const normal = [{ q: '通常の質問', a: '通常の回答', ts: 42 }];
   eq(R.parseHistoryFile(R.exportHistory(normal)).entries, normal, 'history text cap: normal entries round-trip unchanged');
+  /* surrogate-pair guard: a cut that would leave a lone high surrogate at
+     the cap drops it (result is cap-1); a pair that completes exactly at
+     the cap is kept whole. */
+  const emoji = '😀'; // \uD83D\uDE00: 2 code units
+  eq(emoji.length, 2, 'test emoji is a surrogate pair');
+  const splitQ = 'q'.repeat(cap - 1) + emoji; // cap+1 units: pair straddles the cut
+  const wholeQ = 'q'.repeat(cap - 2) + emoji; // exactly cap units: pair completes
+  eq(R.truncateText(splitQ, cap), 'q'.repeat(cap - 1), 'truncateText drops lone high surrogate at the cap');
+  eq(R.truncateText(wholeQ, cap), wholeQ, 'truncateText keeps a pair completing exactly at the cap');
+  eq(R.makeEntry(splitQ, splitQ, 6),
+     { q: 'q'.repeat(cap - 1), a: 'q'.repeat(cap - 1), ts: 6 }, 'makeEntry: no lone surrogate at the cap');
+  eq(R.makeEntry(wholeQ, wholeQ, 7),
+     { q: wholeQ, a: wholeQ, ts: 7 }, 'makeEntry: exact-cap surrogate pair unchanged');
+  eq(R.sanitizeHistory([{ q: splitQ, a: 'a', ts: 8 }]),
+     [{ q: 'q'.repeat(cap - 1), a: 'a', ts: 8 }], 'sanitizeHistory: no lone surrogate at the cap');
+  eq(R.parseStoredHistory(JSON.stringify([{ q: splitQ, a: 'a', ts: 9 }])).entries,
+     [{ q: 'q'.repeat(cap - 1), a: 'a', ts: 9 }], 'stored history parse: no lone surrogate at the cap');
+  const parsedSplit = R.parseHistoryFile(JSON.stringify({
+    format: 'rekai-history', version: 1,
+    entries: [{ q: splitQ, a: wholeQ, ts: 10 }]
+  }));
+  eq(parsedSplit.entries, [{ q: 'q'.repeat(cap - 1), a: wholeQ, ts: 10 }],
+     'parseHistoryFile: split pair dropped, exact-cap pair kept');
 }
 
 /* ---- i18n completeness ---- */
@@ -413,6 +436,12 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
 {
   const long = R.sharedQuestionText({ text: 'x'.repeat(5000) });
   eq(long.length, R.SHARE_QUESTION_MAX, 'shared text capped at max length');
+  const smax = R.SHARE_QUESTION_MAX;
+  eq(R.sharedQuestionText({ text: 'x'.repeat(smax - 1) + '😀' }), 'x'.repeat(smax - 1),
+     'shared text: no lone surrogate at the cap');
+  const wholeShare = 'x'.repeat(smax - 2) + '😀';
+  eq(R.sharedQuestionText({ text: wholeShare }), wholeShare,
+     'shared text: exact-cap surrogate pair unchanged');
 }
 
 /* ---- share intake: PWA manifest ---- */
