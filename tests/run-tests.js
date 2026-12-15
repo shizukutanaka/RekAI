@@ -660,6 +660,127 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
      'import display: status shows kept with added when the trim dropped imported entries');
 }
 
+/* ---- image header dimensions and decoded-pixel cap ---- */
+{
+  function asciiBytes(s) {
+    const out = [];
+    for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i));
+    return out;
+  }
+  function be32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
+  function le32(n) { return [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]; }
+  function dimsEq(actual, w, h, name) {
+    ok(actual && actual.width === w && actual.height === h,
+       name + ' (got ' + JSON.stringify(actual) + ')');
+  }
+  function pngBytes(w, h) {
+    return [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0, 0, 0, 13].concat(asciiBytes('IHDR'), be32(w), be32(h), [8, 2, 0, 0, 0]);
+  }
+  function gifBytes(w, h) {
+    return asciiBytes('GIF89a').concat([w & 255, (w >>> 8) & 255, h & 255, (h >>> 8) & 255, 0, 0, 0]);
+  }
+  function bmpBytes(w, h) {
+    const a = new Array(26).fill(0);
+    a[0] = 0x42; a[1] = 0x4d;
+    const dib = le32(40), bw = le32(w), bh = le32(h);
+    for (let i = 0; i < 4; i++) {
+      a[14 + i] = dib[i];
+      a[18 + i] = bw[i];
+      a[22 + i] = bh[i];
+    }
+    return a;
+  }
+  function webpBytes(kind, payload) {
+    return asciiBytes('RIFF').concat(le32(payload.length + 12), asciiBytes('WEBP'),
+      asciiBytes(kind), le32(payload.length), payload, payload.length % 2 ? [0] : []);
+  }
+  function webpLossyBytes(w, h) {
+    return webpBytes('VP8 ', [0, 0, 0, 0x9d, 0x01, 0x2a,
+      w & 255, (w >>> 8) & 0x3f, h & 255, (h >>> 8) & 0x3f]);
+  }
+  function webpLosslessBytes(w, h) {
+    const bits = (w - 1) + ((h - 1) << 14);
+    return webpBytes('VP8L', [0x2f, bits & 255, (bits >>> 8) & 255, (bits >>> 16) & 255, (bits >>> 24) & 255]);
+  }
+  function webpExtendedBytes(w, h) {
+    const ww = w - 1, hh = h - 1;
+    return webpBytes('VP8X', [0, 0, 0, 0,
+      ww & 255, (ww >>> 8) & 255, (ww >>> 16) & 255,
+      hh & 255, (hh >>> 8) & 255, (hh >>> 16) & 255]);
+  }
+  function jpegBytes(marker, w, h, withAppSegment) {
+    const sof = [0xff, marker, 0x00, 0x11, 0x08,
+      (h >>> 8) & 255, h & 255, (w >>> 8) & 255, w & 255,
+      3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1];
+    if (!withAppSegment) return [0xff, 0xd8].concat(sof);
+    return [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x41, 0x30].concat(sof);
+  }
+
+  eq(R.MAX_IMAGE_PIXELS, 16384 * 16384, 'pixel cap: 16384 x 16384');
+  ok(typeof R.imageDimsAcceptable === 'function', 'pixel cap: imageDimsAcceptable exists');
+  ok(typeof R.imageHeaderDims === 'function', 'pixel cap: imageHeaderDims exists');
+  const dimsAcceptable = typeof R.imageDimsAcceptable === 'function' ? R.imageDimsAcceptable : function () { return false; };
+  const headerDims = typeof R.imageHeaderDims === 'function' ? R.imageHeaderDims : function () { return null; };
+  ok(dimsAcceptable(16384, 16384), 'pixel cap: exact 16384 x 16384 accepted');
+  ok(dimsAcceptable(R.MAX_IMAGE_PIXELS, 1), 'pixel cap: exact pixel count accepted');
+  ok(!dimsAcceptable(R.MAX_IMAGE_PIXELS + 1, 1), 'pixel cap: one pixel over the cap rejected');
+  ok(!dimsAcceptable(16385, 16384), 'pixel cap: 16385 x 16384 rejected');
+  ok(!dimsAcceptable(50000, 50000), 'pixel cap: 50000 x 50000 rejected');
+  for (const bad of [[0, 1], [1, 0], [-1, 1], [1, -1], [Infinity, 1], [1, Infinity], [NaN, 1], [1, NaN], ['100', 100], [100, '100'], [null, 1], [undefined, 1], [1e20, 1e20]]) {
+    ok(!dimsAcceptable(bad[0], bad[1]), 'pixel cap: invalid dimensions rejected ' + JSON.stringify(bad));
+  }
+
+  dimsEq(headerDims(pngBytes(640, 480)), 640, 480, 'header dims: PNG normal dimensions');
+  dimsEq(headerDims(new Uint8Array(pngBytes(320, 200))), 320, 200, 'header dims: PNG accepts Uint8Array');
+  dimsEq(headerDims(pngBytes(50000, 50000)), 50000, 50000, 'header dims: PNG huge dimensions read before decode');
+  ok(!dimsAcceptable(50000, 50000), 'header dims: PNG huge dimensions rejected by pixel cap');
+  eq(headerDims(pngBytes(0, 480)), null, 'header dims: PNG zero width is null');
+  eq(headerDims(pngBytes(640, 0)), null, 'header dims: PNG zero height is null');
+  eq(headerDims(pngBytes(640, 480).slice(0, 10)), null, 'header dims: truncated PNG is null');
+
+  dimsEq(headerDims(gifBytes(320, 200)), 320, 200, 'header dims: GIF normal dimensions');
+  eq(headerDims(gifBytes(0, 200)), null, 'header dims: GIF zero width is null');
+  eq(headerDims(gifBytes(320, 200).slice(0, 8)), null, 'header dims: truncated GIF is null');
+
+  dimsEq(headerDims(bmpBytes(800, 600)), 800, 600, 'header dims: BMP normal dimensions');
+  dimsEq(headerDims(bmpBytes(800, -600)), 800, 600, 'header dims: BMP top-down negative height is absolute');
+  eq(headerDims(bmpBytes(0, 600)), null, 'header dims: BMP zero width is null');
+  eq(headerDims(bmpBytes(800, 600).slice(0, 20)), null, 'header dims: truncated BMP is null');
+
+  dimsEq(headerDims(webpLossyBytes(640, 480)), 640, 480, 'header dims: WebP lossy dimensions');
+  dimsEq(headerDims(webpLosslessBytes(641, 481)), 641, 481, 'header dims: WebP lossless dimensions');
+  dimsEq(headerDims(webpExtendedBytes(642, 482)), 642, 482, 'header dims: WebP extended dimensions');
+  eq(headerDims(webpLossyBytes(640, 480).slice(0, 20)), null, 'header dims: truncated WebP is null');
+
+  dimsEq(headerDims(jpegBytes(0xc0, 640, 480, false)), 640, 480, 'header dims: JPEG SOF0 dimensions');
+  dimsEq(headerDims(jpegBytes(0xc1, 641, 481, false)), 641, 481, 'header dims: JPEG SOF1 dimensions');
+  dimsEq(headerDims(jpegBytes(0xc2, 642, 482, true)), 642, 482, 'header dims: JPEG scans segments to SOF2');
+  eq(headerDims(jpegBytes(0xc0, 640, 480, false).slice(0, 6)), null, 'header dims: truncated JPEG is null');
+  eq(headerDims(jpegBytes(0xc0, 0, 480, false)), null, 'header dims: JPEG zero width is null');
+
+  eq(headerDims([]), null, 'header dims: empty input is null');
+  eq(headerDims([1, 2, 3]), null, 'header dims: short garbage is null');
+  eq(headerDims(asciiBytes('this is not an image at all')), null, 'header dims: garbage is null');
+  eq(headerDims(null), null, 'header dims: null input is null');
+  eq(headerDims(undefined), null, 'header dims: undefined input is null');
+
+  const blobFnMatch = html.match(/function blobToSource\(blob\) \{[\s\S]*?\n  \}\n  function imageRejectionKey/);
+  const blobFn = blobFnMatch ? blobFnMatch[0] : '';
+  ok(blobFn.indexOf('arrayBuffer') >= 0 && blobFn.indexOf('R.imageHeaderDims') >= 0 && blobFn.indexOf('R.imageDimsAcceptable') >= 0,
+     'pixel cap wiring: blobToSource reads header bytes and applies imageDimsAcceptable');
+  ok(blobFn.indexOf('256 * 1024') >= 0 && blobFn.indexOf('blob.slice') >= 0,
+     'pixel cap wiring: blobToSource caps the pre-decode header read at 256 KiB');
+  ok(blobFn.indexOf("rekaiImageRejectionKey = 'imageRejectedTooLarge'") >= 0,
+     'pixel cap wiring: oversized decoded dimensions surface through the existing too-large rejection key');
+  ok(blobFn.indexOf('decode()') >= 0 && blobFn.indexOf("typeof head.arrayBuffer !== 'function'") >= 0,
+     'pixel cap wiring: missing arrayBuffer falls back to the legacy decode path');
+  ok(/if \(!got && !sharedImageRejectionShown\) showError\(t\('sharedFailed'\)\)/.test(html),
+     'pixel cap wiring: shared intake does not overwrite a shown pixel rejection with the generic share error');
+  ok(/var detail = e && e\.rekaiImageRejectionKey \? t\(e\.rekaiImageRejectionKey\)/.test(html),
+     'pixel cap wiring: direct intake displays the existing localized rejection key');
+}
+
 /* ---- share intake image size cap ---- */
 {
   eq(R.MAX_SHARE_IMAGE_BYTES, 20 * 1024 * 1024, 'share image cap: 20 MiB');

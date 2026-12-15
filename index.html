@@ -471,6 +471,97 @@
     var scale = Math.min(1, maxEdge / Math.max(w, h));
     return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
   };
+  REKAI.MAX_IMAGE_PIXELS = 16384 * 16384;
+  REKAI.imageDimsAcceptable = function (w, h) {
+    return typeof w === 'number' && typeof h === 'number' &&
+      isFinite(w) && isFinite(h) && w > 0 && h > 0 &&
+      w * h <= REKAI.MAX_IMAGE_PIXELS;
+  };
+  REKAI.imageHeaderDims = function (bytes) {
+    try {
+      if (!bytes || typeof bytes.length !== 'number' || bytes.length < 2) return null;
+      var len = bytes.length;
+      var b = function (i) { return bytes[i] & 255; };
+      var be16 = function (i) { return (b(i) << 8) | b(i + 1); };
+      var be32 = function (i) { return b(i) * 16777216 + (b(i + 1) << 16) + (b(i + 2) << 8) + b(i + 3); };
+      var le16 = function (i) { return b(i) | (b(i + 1) << 8); };
+      var le32u = function (i) { return b(i) + b(i + 1) * 256 + b(i + 2) * 65536 + b(i + 3) * 16777216; };
+      var le32s = function (i) { return b(i) | (b(i + 1) << 8) | (b(i + 2) << 16) | (b(i + 3) << 24); };
+      var dims = function (w, h) {
+        if (typeof w !== 'number' || typeof h !== 'number' || !isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) return null;
+        return { width: w, height: h };
+      };
+      var ascii = function (i, c) { return bytes[i] === c.charCodeAt(0); };
+      if (len >= 24 && b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4e && b(3) === 0x47 &&
+          b(4) === 0x0d && b(5) === 0x0a && b(6) === 0x1a && b(7) === 0x0a &&
+          ascii(12, 'I') && ascii(13, 'H') && ascii(14, 'D') && ascii(15, 'R')) {
+        return dims(be32(16), be32(20));
+      }
+      if (len >= 10 && ascii(0, 'G') && ascii(1, 'I') && ascii(2, 'F') &&
+          ascii(3, '8') && (ascii(4, '7') || ascii(4, '9')) && ascii(5, 'a')) {
+        return dims(le16(6), le16(8));
+      }
+      if (len >= 26 && ascii(0, 'B') && ascii(1, 'M')) {
+        var dibSize = le32u(14);
+        if (dibSize === 12) return dims(le16(18), le16(20));
+        if (dibSize >= 40) {
+          var bmpW = le32s(18), bmpH = le32s(22);
+          return dims(bmpW, bmpH < 0 ? -bmpH : bmpH);
+        }
+        return null;
+      }
+      if (len >= 20 && ascii(0, 'R') && ascii(1, 'I') && ascii(2, 'F') && ascii(3, 'F') &&
+          ascii(8, 'W') && ascii(9, 'E') && ascii(10, 'B') && ascii(11, 'P')) {
+        var pos = 12;
+        while (pos + 8 <= len) {
+          var vp8x = ascii(pos, 'V') && ascii(pos + 1, 'P') && ascii(pos + 2, '8') && ascii(pos + 3, 'X');
+          var vp8lossy = ascii(pos, 'V') && ascii(pos + 1, 'P') && ascii(pos + 2, '8') && bytes[pos + 3] === 0x20;
+          var vp8l = ascii(pos, 'V') && ascii(pos + 1, 'P') && ascii(pos + 2, '8') && ascii(pos + 3, 'L');
+          var size = le32u(pos + 4);
+          var data = pos + 8;
+          if (vp8x && size >= 10 && data + 10 <= len) {
+            return dims(
+              1 + b(data + 4) + b(data + 5) * 256 + b(data + 6) * 65536,
+              1 + b(data + 7) + b(data + 8) * 256 + b(data + 9) * 65536
+            );
+          }
+          if (vp8lossy && size >= 10 && data + 10 <= len &&
+              b(data + 3) === 0x9d && b(data + 4) === 0x01 && b(data + 5) === 0x2a) {
+            return dims(
+              b(data + 6) + (b(data + 7) & 0x3f) * 256,
+              b(data + 8) + (b(data + 9) & 0x3f) * 256
+            );
+          }
+          if (vp8l && size >= 5 && data + 5 <= len && b(data) === 0x2f) {
+            var bits = b(data + 1) + b(data + 2) * 256 + b(data + 3) * 65536 + b(data + 4) * 16777216;
+            return dims(1 + (bits & 0x3fff), 1 + ((bits >>> 14) & 0x3fff));
+          }
+          pos += 8 + size + (size % 2);
+        }
+        return null;
+      }
+      if (len >= 4 && b(0) === 0xff && b(1) === 0xd8) {
+        var jp = 2;
+        while (jp + 1 < len) {
+          if (b(jp) !== 0xff) { jp++; continue; }
+          while (jp < len && b(jp) === 0xff) jp++;
+          if (jp >= len) return null;
+          var marker = b(jp);
+          jp++;
+          if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) continue;
+          if (jp + 2 > len) return null;
+          var segLen = be16(jp);
+          if (segLen < 2) return null;
+          if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+            if (segLen < 7 || jp + 7 > len) return null;
+            return dims(be16(jp + 5), be16(jp + 3));
+          }
+          jp += segLen;
+        }
+      }
+      return null;
+    } catch (e) { return null; }
+  };
   /* Region crop: the captured frame is kept in memory at up to MAX_SOURCE_EDGE
      (never persisted), and only the region the user selects is downscaled to
      MAX_IMAGE_EDGE and sent. Small text in that region keeps its resolution,
@@ -1337,18 +1428,38 @@
     setImage(encodeView(), true);
   }
   function blobToSource(blob) {
-    return new Promise(function (resolve, reject) {
-      var url = URL.createObjectURL(blob);
-      var img = new Image();
-      img.onload = function () {
-        try {
-          var cv = toSourceCanvas(img, img.naturalWidth, img.naturalHeight);
-          URL.revokeObjectURL(url);
-          resolve(cv);
-        } catch (e) { URL.revokeObjectURL(url); reject(e); }
-      };
-      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('image load failed')); };
-      img.src = url;
+    function decode() {
+      return new Promise(function (resolve, reject) {
+        var url = URL.createObjectURL(blob);
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var cv = toSourceCanvas(img, img.naturalWidth, img.naturalHeight);
+            URL.revokeObjectURL(url);
+            resolve(cv);
+          } catch (e) { URL.revokeObjectURL(url); reject(e); }
+        };
+        img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('image load failed')); };
+        img.src = url;
+      });
+    }
+    if (!blob || typeof blob.slice !== 'function') return decode();
+    var head = null;
+    var headBytes = Math.min(typeof blob.size === 'number' ? blob.size : 256 * 1024, 256 * 1024);
+    try { head = blob.slice(0, headBytes); } catch (e) { return decode(); }
+    if (!head || typeof head.arrayBuffer !== 'function') return decode();
+    var read = null;
+    try { read = head.arrayBuffer(); } catch (e) { return decode(); }
+    if (!read || typeof read.then !== 'function') return decode();
+    return read.then(function (buf) {
+      return { dims: R.imageHeaderDims(new Uint8Array(buf)) };
+    }, function () { return null; }).then(function (check) {
+      if (check && check.dims && !R.imageDimsAcceptable(check.dims.width, check.dims.height)) {
+        var err = new Error('image pixel count exceeds limit');
+        err.rekaiImageRejectionKey = 'imageRejectedTooLarge';
+        throw err;
+      }
+      return decode();
     });
   }
   function imageRejectionKey(blob) {
@@ -1365,7 +1476,10 @@
     }
     blobToSource(blob).then(function (cv) {
       setSource(cv); clearStatus(); showStatus(t('imageReady'), 'info');
-    }).catch(function (e) { showError(t('imageFailed') + (e && e.message ? e.message : String(e))); });
+    }).catch(function (e) {
+      var detail = e && e.rekaiImageRejectionKey ? t(e.rekaiImageRejectionKey) : (e && e.message ? e.message : String(e));
+      showError(t('imageFailed') + detail);
+    });
   }
 
   /* ---------- region crop (on-device; only the selected area is sent) ---------- */
@@ -1429,7 +1543,9 @@
      the image through the exact same intake path as the file picker, and
      deletes the stash: shared content is consumed once, never kept around.
      Resolves true if anything usable arrived. */
+  var sharedImageRejectionShown = false;
   function consumeShared() {
+    sharedImageRejectionShown = false;
     if (!('caches' in window)) return Promise.resolve(false);
     var inbox = null;
     return caches.open(R.SHARE_INBOX_CACHE).then(function (c) {
@@ -1458,7 +1574,13 @@
         return blobToSource(blob).then(function (cv) {
           setSource(cv); clearStatus(); showStatus(t('sharedImageReady'), 'info');
           return true;
-        }).catch(function () { showError(t('sharedFailed')); return false; });
+        }).catch(function (e) {
+          if (e && e.rekaiImageRejectionKey) {
+            sharedImageRejectionShown = true;
+            showError(t('imageFailed') + t(e.rekaiImageRejectionKey));
+          } else showError(t('sharedFailed'));
+          return false;
+        });
       }
       if (qText) { clearStatus(); showStatus(t('sharedTextOnly'), 'info'); return true; }
       showError(t('sharedFailed'));
@@ -1972,7 +2094,7 @@
   if (R.parseSharedLaunch(location.search)) {
     /* do not leave the share flag sitting in the address bar / history */
     try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
-    consumeShared().then(function (got) { if (!got) showError(t('sharedFailed')); });
+    consumeShared().then(function (got) { if (!got && !sharedImageRejectionShown) showError(t('sharedFailed')); });
   }
 
   /* Small hook used by the automated UI verification (and handy for debugging). */
