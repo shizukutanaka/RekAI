@@ -584,7 +584,7 @@
     }
     function scan(pos) {
       if (typeof size === 'number' && isFinite(size) && pos >= size) return Promise.resolve(null);
-      return read(pos, pos + 16).then(function (probe) {
+      return read(pos, pos + 4).then(function (probe) {
         if (!probe || probe.length < 2 || byteAt(probe, 0) !== 0xff) return null;
         var i = 1;
         while (i < probe.length && byteAt(probe, i) === 0xff) i++;

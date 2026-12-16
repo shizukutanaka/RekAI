@@ -852,7 +852,7 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
       eq(err && err.rekaiImageRejectionKey, 'imageRejectedTooLarge', 'pre-decode cap: oversized JPEG with late SOF is rejected');
       eq(counters.decodeCount, 0, 'pre-decode cap: oversized JPEG with late SOF never reaches decode');
       const longest = blob.ranges.reduce(function (n, r) { return Math.max(n, r[1] - r[0]); }, 0);
-      ok(longest <= 1024, 'pre-decode cap: JPEG scan reads marker headers rather than image payloads');
+      ok(longest <= 16, 'pre-decode cap: JPEG scan reads marker headers rather than image payloads');
     }));
   }
   {
