@@ -562,6 +562,58 @@
       return null;
     } catch (e) { return null; }
   };
+  REKAI.jpegHeaderDimsFromReader = function (readRange, size) {
+    function asBytes(v) {
+      if (!v) return null;
+      if (typeof Uint8Array !== 'undefined' && v instanceof Uint8Array) return v;
+      if (typeof ArrayBuffer !== 'undefined' && v instanceof ArrayBuffer) return new Uint8Array(v);
+      if (typeof v.length === 'number') return v;
+      return null;
+    }
+    function byteAt(bytes, i) { return bytes[i] & 255; }
+    function be16(bytes, i) { return (byteAt(bytes, i) << 8) | byteAt(bytes, i + 1); }
+    function dims(w, h) {
+      if (typeof w !== 'number' || typeof h !== 'number' || !isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) return null;
+      return { width: w, height: h };
+    }
+    function read(start, end) {
+      var out = null;
+      try { out = readRange(start, end); } catch (e) { return Promise.resolve(null); }
+      if (!out || typeof out.then !== 'function') out = Promise.resolve(out);
+      return out.then(asBytes, function () { return null; });
+    }
+    function scan(pos) {
+      if (typeof size === 'number' && isFinite(size) && pos >= size) return Promise.resolve(null);
+      return read(pos, pos + 4).then(function (probe) {
+        if (!probe || probe.length < 2 || byteAt(probe, 0) !== 0xff) return null;
+        var i = 1;
+        while (i < probe.length && byteAt(probe, i) === 0xff) i++;
+        if (i >= probe.length) return scan(pos + probe.length - 1);
+        var marker = byteAt(probe, i);
+        var after = pos + i + 1;
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) return scan(after);
+        if (marker === 0xd9 || marker === 0xda) return null;
+        return read(after, after + 2).then(function (lenBytes) {
+          if (!lenBytes || lenBytes.length < 2) return null;
+          var segLen = be16(lenBytes, 0);
+          if (segLen < 2) return null;
+          if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+            if (segLen < 7) return null;
+            return read(after, after + 7).then(function (sof) {
+              if (!sof || sof.length < 7) return null;
+              return dims(be16(sof, 5), be16(sof, 3));
+            });
+          }
+          return scan(after + segLen);
+        });
+      });
+    }
+    if (typeof readRange !== 'function') return Promise.resolve(null);
+    return read(0, 2).then(function (sig) {
+      if (!sig || sig.length < 2 || byteAt(sig, 0) !== 0xff || byteAt(sig, 1) !== 0xd8) return null;
+      return scan(2);
+    }, function () { return null; });
+  };
   /* Region crop: the captured frame is kept in memory at up to MAX_SOURCE_EDGE
      (never persisted), and only the region the user selects is downscaled to
      MAX_IMAGE_EDGE and sent. Small text in that region keeps its resolution,
@@ -1444,16 +1496,29 @@
       });
     }
     if (!blob || typeof blob.slice !== 'function') return decode();
-    var head = null;
-    var headBytes = Math.min(typeof blob.size === 'number' ? blob.size : 256 * 1024, 256 * 1024);
-    try { head = blob.slice(0, headBytes); } catch (e) { return decode(); }
-    if (!head || typeof head.arrayBuffer !== 'function') return decode();
-    var read = null;
-    try { read = head.arrayBuffer(); } catch (e) { return decode(); }
-    if (!read || typeof read.then !== 'function') return decode();
-    return read.then(function (buf) {
-      return { dims: R.imageHeaderDims(new Uint8Array(buf)) };
-    }, function () { return null; }).then(function (check) {
+    function readRange(start, end) {
+      var head = null;
+      try { head = blob.slice(start, end); } catch (e) { return Promise.resolve(null); }
+      if (!head || typeof head.arrayBuffer !== 'function') return Promise.resolve(null);
+      var read = null;
+      try { read = head.arrayBuffer(); } catch (e) { return Promise.resolve(null); }
+      if (!read || typeof read.then !== 'function') return Promise.resolve(null);
+      return read.then(function (buf) { return new Uint8Array(buf); }, function () { return null; });
+    }
+    function legacyHeaderCheck() {
+      var headBytes = Math.min(typeof blob.size === 'number' ? blob.size : 256 * 1024, 256 * 1024);
+      return readRange(0, headBytes).then(function (bytes) {
+        return { dims: bytes ? R.imageHeaderDims(bytes) : null };
+      });
+    }
+    return readRange(0, 2).then(function (sig) {
+      if (sig && sig.length >= 2 && sig[0] === 0xff && sig[1] === 0xd8 && typeof R.jpegHeaderDimsFromReader === 'function') {
+        return R.jpegHeaderDimsFromReader(readRange, typeof blob.size === 'number' ? blob.size : undefined).then(function (dims) {
+          return { dims: dims };
+        });
+      }
+      return legacyHeaderCheck();
+    }).then(function (check) {
       if (check && check.dims && !R.imageDimsAcceptable(check.dims.width, check.dims.height)) {
         var err = new Error('image pixel count exceeds limit');
         err.rekaiImageRejectionKey = 'imageRejectedTooLarge';

@@ -17,6 +17,7 @@ const R = global.window.REKAI;
 if (!R) { console.error('FAIL: REKAI not defined by core section'); process.exit(1); }
 
 let passed = 0, failed = 0;
+const pending = [];
 function ok(cond, name) {
   if (cond) { passed++; }
   else { failed++; console.error('FAIL: ' + name); }
@@ -759,18 +760,124 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   eq(headerDims(jpegBytes(0xc0, 640, 480, false).slice(0, 6)), null, 'header dims: truncated JPEG is null');
   eq(headerDims(jpegBytes(0xc0, 0, 480, false)), null, 'header dims: JPEG zero width is null');
 
+  const validJpeg1x1 = Uint8Array.from(Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDjqKKK8c98/9k=', 'base64'));
+  function patchedJpegDims(baseBytes, w, h) {
+    const out = Uint8Array.from(baseBytes);
+    for (let i = 2; i + 9 < out.length; i++) {
+      if (out[i] === 0xff && (out[i + 1] === 0xc0 || out[i + 1] === 0xc1 || out[i + 1] === 0xc2)) {
+        out[i + 5] = (h >>> 8) & 255; out[i + 6] = h & 255;
+        out[i + 7] = (w >>> 8) & 255; out[i + 8] = w & 255;
+        return out;
+      }
+    }
+    throw new Error('test JPEG fixture has no SOF');
+  }
+  function jpegWithLargeMetadata(baseBytes, metadataBytes) {
+    const out = [baseBytes[0], baseBytes[1]];
+    let left = metadataBytes;
+    while (left > 0) {
+      const payload = Math.min(left, 60000), len = payload + 2;
+      out.push(0xff, 0xe1, (len >>> 8) & 255, len & 255);
+      for (let i = 0; i < payload; i++) out.push(0x41);
+      left -= payload;
+    }
+    for (let i = 2; i < baseBytes.length; i++) out.push(baseBytes[i]);
+    return Uint8Array.from(out);
+  }
+  function fakeBlob(bytes) {
+    const ranges = [];
+    return {
+      size: bytes.length,
+      type: 'image/jpeg',
+      ranges: ranges,
+      slice(start, end) {
+        const from = Math.max(0, start), to = Math.min(bytes.length, end);
+        ranges.push([from, to]);
+        return {
+          arrayBuffer() {
+            const part = bytes.slice(from, to);
+            return Promise.resolve(part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength));
+          }
+        };
+      }
+    };
+  }
+  const lateOversizedJpeg = jpegWithLargeMetadata(patchedJpegDims(validJpeg1x1, 50000, 50000), 270000);
+  const lateAcceptableJpeg = jpegWithLargeMetadata(validJpeg1x1, 270000);
+  eq(headerDims(lateOversizedJpeg.slice(0, 256 * 1024)), null, 'header dims regression fixture: SOF is beyond the old 256 KiB window');
+  ok(lateOversizedJpeg.length > 256 * 1024 && lateAcceptableJpeg.length > 256 * 1024, 'header dims regression fixture: JPEG metadata pushes the file past 256 KiB');
+  ok(typeof R.jpegHeaderDimsFromReader === 'function', 'pixel cap: sparse JPEG header reader exists');
+  const sparseJpegDims = typeof R.jpegHeaderDimsFromReader === 'function' ? R.jpegHeaderDimsFromReader : function () { return Promise.resolve(null); };
+  pending.push(sparseJpegDims(function (start, end) {
+    return Promise.resolve(lateOversizedJpeg.slice(start, end));
+  }, lateOversizedJpeg.length).then(function (dims) {
+    dimsEq(dims, 50000, 50000, 'header dims: sparse JPEG reader crosses large metadata segments');
+  }, function (e) {
+    ok(false, 'header dims: sparse JPEG reader resolves rather than throwing (' + (e && e.message) + ')');
+  }));
+
+  const blobFnMatch = html.match(/function blobToSource\(blob\) \{[\s\S]*?\n  \}(?=\n  function imageRejectionKey)/);
+  ok(!!blobFnMatch, 'pixel cap wiring: blobToSource can be extracted for behavioral tests');
+  function extractedBlobToSource(decodeWidth, decodeHeight, counters) {
+    if (!blobFnMatch) return null;
+    function FakeImage() {
+      counters.decodeCount++;
+      this.naturalWidth = decodeWidth;
+      this.naturalHeight = decodeHeight;
+    }
+    Object.defineProperty(FakeImage.prototype, 'src', {
+      set: function (value) {
+        const self = this;
+        Promise.resolve().then(function () { if (self.onload) self.onload(); });
+      }
+    });
+    const fakeURL = {
+      createObjectURL() { counters.objectUrls++; return 'blob:rekai-test'; },
+      revokeObjectURL() { counters.revokedUrls++; }
+    };
+    return new Function('R', 'toSourceCanvas', 'URL', 'Image', 'return (' + blobFnMatch[0] + ');')(
+      R,
+      function (img, w, h) { return { width: w, height: h }; },
+      fakeURL,
+      FakeImage
+    );
+  }
+  {
+    const counters = { decodeCount: 0, objectUrls: 0, revokedUrls: 0 };
+    const fn = extractedBlobToSource(50000, 50000, counters);
+    const blob = fakeBlob(lateOversizedJpeg);
+    pending.push((fn ? fn(blob) : Promise.reject(new Error('blobToSource extraction failed'))).then(function () {
+      ok(false, 'pre-decode cap: oversized JPEG with late SOF is rejected');
+    }, function (err) {
+      eq(err && err.rekaiImageRejectionKey, 'imageRejectedTooLarge', 'pre-decode cap: oversized JPEG with late SOF is rejected');
+      eq(counters.decodeCount, 0, 'pre-decode cap: oversized JPEG with late SOF never reaches decode');
+      const longest = blob.ranges.reduce(function (n, r) { return Math.max(n, r[1] - r[0]); }, 0);
+      ok(longest <= 16, 'pre-decode cap: JPEG scan reads marker headers rather than image payloads');
+    }));
+  }
+  {
+    const counters = { decodeCount: 0, objectUrls: 0, revokedUrls: 0 };
+    const fn = extractedBlobToSource(1, 1, counters);
+    const blob = fakeBlob(lateAcceptableJpeg);
+    pending.push((fn ? fn(blob) : Promise.reject(new Error('blobToSource extraction failed'))).then(function (cv) {
+      eq(cv, { width: 1, height: 1 }, 'pre-decode cap: acceptable JPEG with late SOF is accepted');
+      eq(counters.decodeCount, 1, 'pre-decode cap: acceptable JPEG with late SOF reaches decode once');
+    }, function (err) {
+      ok(false, 'pre-decode cap: acceptable JPEG with late SOF is accepted (' + (err && err.message) + ')');
+    }));
+  }
+
   eq(headerDims([]), null, 'header dims: empty input is null');
   eq(headerDims([1, 2, 3]), null, 'header dims: short garbage is null');
   eq(headerDims(asciiBytes('this is not an image at all')), null, 'header dims: garbage is null');
   eq(headerDims(null), null, 'header dims: null input is null');
   eq(headerDims(undefined), null, 'header dims: undefined input is null');
 
-  const blobFnMatch = html.match(/function blobToSource\(blob\) \{[\s\S]*?\n  \}\n  function imageRejectionKey/);
   const blobFn = blobFnMatch ? blobFnMatch[0] : '';
   ok(blobFn.indexOf('arrayBuffer') >= 0 && blobFn.indexOf('R.imageHeaderDims') >= 0 && blobFn.indexOf('R.imageDimsAcceptable') >= 0,
      'pixel cap wiring: blobToSource reads header bytes and applies imageDimsAcceptable');
   ok(blobFn.indexOf('256 * 1024') >= 0 && blobFn.indexOf('blob.slice') >= 0,
-     'pixel cap wiring: blobToSource caps the pre-decode header read at 256 KiB');
+     'pixel cap wiring: blobToSource caps the non-JPEG pre-decode header read at 256 KiB');
   ok(blobFn.indexOf("rekaiImageRejectionKey = 'imageRejectedTooLarge'") >= 0,
      'pixel cap wiring: oversized decoded dimensions surface through the existing too-large rejection key');
   ok(blobFn.indexOf('decode()') >= 0 && blobFn.indexOf("typeof head.arrayBuffer !== 'function'") >= 0,
@@ -858,5 +965,12 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   }
 }
 
-console.log('RekAI tests: ' + passed + ' passed, ' + failed + ' failed');
-process.exit(failed ? 1 : 0);
+Promise.all(pending).then(function () {
+  console.log('RekAI tests: ' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+}, function (err) {
+  failed++;
+  console.error('FAIL: asynchronous test harness (' + (err && err.stack || err) + ')');
+  console.log('RekAI tests: ' + passed + ' passed, ' + failed + ' failed');
+  process.exit(1);
+});
