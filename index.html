@@ -562,6 +562,8 @@
       return null;
     } catch (e) { return null; }
   };
+  REKAI.MAX_JPEG_SCAN_SEGMENTS = 192;
+  REKAI.MAX_JPEG_SCAN_BYTES = 8 * 1024 * 1024;
   REKAI.jpegHeaderDimsFromReader = function (readRange, size) {
     function asBytes(v) {
       if (!v) return null;
@@ -582,17 +584,28 @@
       if (!out || typeof out.then !== 'function') out = Promise.resolve(out);
       return out.then(asBytes, function () { return null; });
     }
-    function scan(pos) {
+    function scan(pos, segments, scannedBytes) {
+      segments = segments || 0;
+      scannedBytes = scannedBytes || 0;
       if (typeof size === 'number' && isFinite(size) && pos >= size) return Promise.resolve(null);
       return read(pos, pos + 4).then(function (probe) {
         if (!probe || probe.length < 2 || byteAt(probe, 0) !== 0xff) return null;
         var i = 1;
         while (i < probe.length && byteAt(probe, i) === 0xff) i++;
-        if (i >= probe.length) return scan(pos + probe.length - 1);
+        if (i >= probe.length) {
+          var fillAdvance = probe.length - 1;
+          if (scannedBytes + fillAdvance > REKAI.MAX_JPEG_SCAN_BYTES) return null;
+          return scan(pos + fillAdvance, segments, scannedBytes + fillAdvance);
+        }
         var marker = byteAt(probe, i);
         var after = pos + i + 1;
-        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) return scan(after);
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+          var markerAdvance = after - pos;
+          if (scannedBytes + markerAdvance > REKAI.MAX_JPEG_SCAN_BYTES) return null;
+          return scan(after, segments, scannedBytes + markerAdvance);
+        }
         if (marker === 0xd9 || marker === 0xda) return null;
+        if (marker !== 0xc0 && marker !== 0xc1 && marker !== 0xc2 && segments + 1 > REKAI.MAX_JPEG_SCAN_SEGMENTS) return null;
         return read(after, after + 2).then(function (lenBytes) {
           if (!lenBytes || lenBytes.length < 2) return null;
           var segLen = be16(lenBytes, 0);
@@ -604,7 +617,10 @@
               return dims(be16(sof, 5), be16(sof, 3));
             });
           }
-          return scan(after + segLen);
+          var next = after + segLen;
+          var segmentAdvance = next - pos;
+          if (scannedBytes + segmentAdvance > REKAI.MAX_JPEG_SCAN_BYTES) return null;
+          return scan(next, segments + 1, scannedBytes + segmentAdvance);
         });
       });
     }

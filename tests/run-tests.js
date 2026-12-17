@@ -772,17 +772,68 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
     }
     throw new Error('test JPEG fixture has no SOF');
   }
+  function appSegmentBytes(marker, payload) {
+    const len = payload.length + 2;
+    const out = new Uint8Array(len + 2);
+    out[0] = 0xff; out[1] = marker; out[2] = (len >>> 8) & 255; out[3] = len & 255;
+    out.set(payload, 4);
+    return out;
+  }
+  function insertJpegSegments(baseBytes, segments) {
+    const extra = segments.reduce(function (n, segment) { return n + segment.length; }, 0);
+    const out = new Uint8Array(baseBytes.length + extra);
+    out.set(baseBytes.slice(0, 2), 0);
+    let at = 2;
+    for (const segment of segments) {
+      out.set(segment, at);
+      at += segment.length;
+    }
+    out.set(baseBytes.slice(2), at);
+    return out;
+  }
   function jpegWithLargeMetadata(baseBytes, metadataBytes) {
-    const out = [baseBytes[0], baseBytes[1]];
+    const segments = [];
     let left = metadataBytes;
     while (left > 0) {
-      const payload = Math.min(left, 60000), len = payload + 2;
-      out.push(0xff, 0xe1, (len >>> 8) & 255, len & 255);
-      for (let i = 0; i < payload; i++) out.push(0x41);
-      left -= payload;
+      const payloadLength = Math.min(left, 60000);
+      const payload = new Uint8Array(payloadLength);
+      payload.fill(0x41);
+      segments.push(appSegmentBytes(0xe1, payload));
+      left -= payloadLength;
     }
-    for (let i = 2; i < baseBytes.length; i++) out.push(baseBytes[i]);
-    return Uint8Array.from(out);
+    return insertJpegSegments(baseBytes, segments);
+  }
+  function jpegWithEmptyCommentSegments(baseBytes, segmentCount) {
+    const segments = [];
+    for (let i = 0; i < segmentCount; i++) segments.push(Uint8Array.from([0xff, 0xfe, 0x00, 0x02]));
+    return insertJpegSegments(baseBytes, segments);
+  }
+  function jpegWithExifAndIccMetadata(baseBytes, exifBytes, iccBytes) {
+    const exifPayload = new Uint8Array(exifBytes);
+    exifPayload.fill(0x41);
+    exifPayload.set([0x45, 0x78, 0x69, 0x66, 0, 0], 0);
+    const segments = [appSegmentBytes(0xe1, exifPayload)];
+    const label = Array.from('ICC_PROFILE').map(function (c) { return c.charCodeAt(0); }).concat([0]);
+    const capacity = 65533 - label.length - 2;
+    const count = Math.ceil(iccBytes / capacity);
+    let left = iccBytes;
+    for (let seq = 1; seq <= count; seq++) {
+      const n = Math.min(left, capacity);
+      const payload = new Uint8Array(label.length + 2 + n);
+      payload.fill(0x49);
+      payload.set(label, 0);
+      payload[label.length] = seq;
+      payload[label.length + 1] = count;
+      segments.push(appSegmentBytes(0xe2, payload));
+      left -= n;
+    }
+    return insertJpegSegments(baseBytes, segments);
+  }
+  function sparseJpegReader(bytes, counters) {
+    return function (start, end) {
+      counters.reads++;
+      return Promise.resolve(bytes.slice(start, end));
+    };
   }
   function fakeBlob(bytes) {
     const ranges = [];
@@ -815,6 +866,58 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   }, function (e) {
     ok(false, 'header dims: sparse JPEG reader resolves rather than throwing (' + (e && e.message) + ')');
   }));
+
+  eq(R.MAX_JPEG_SCAN_SEGMENTS, 192, 'JPEG scan cap: segment limit is the recorded value');
+  eq(R.MAX_JPEG_SCAN_BYTES, 8 * 1024 * 1024, 'JPEG scan cap: byte limit is the recorded value');
+  [[0xc0, 640, 480], [0xc1, 641, 481], [0xc2, 642, 482]].forEach(function (test) {
+    const bytes = Uint8Array.from(jpegBytes(test[0], test[1], test[2], true));
+    const counters = { reads: 0 };
+    pending.push(sparseJpegDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      dimsEq(dims, test[1], test[2], 'JPEG scan cap regression: sparse reader keeps SOF' + (test[0] - 0xc0) + ' dimensions');
+    }, function (e) {
+      ok(false, 'JPEG scan cap regression: sparse SOF' + (test[0] - 0xc0) + ' resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  });
+  {
+    const bytes = jpegWithEmptyCommentSegments(Uint8Array.from(jpegBytes(0xc0, 1, 1, false)), R.MAX_JPEG_SCAN_SEGMENTS);
+    const counters = { reads: 0 };
+    pending.push(sparseJpegDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      dimsEq(dims, 1, 1, 'JPEG scan cap: exactly the segment cap still reaches SOF');
+    }, function (e) {
+      ok(false, 'JPEG scan cap: exact segment cap resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const bytes = jpegWithEmptyCommentSegments(Uint8Array.from(jpegBytes(0xc0, 1, 1, false)), R.MAX_JPEG_SCAN_SEGMENTS + 1000);
+    const counters = { reads: 0 };
+    pending.push(sparseJpegDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      eq(dims, null, 'JPEG scan cap: crafted empty segments return null past the segment cap');
+      ok(counters.reads <= 2 * R.MAX_JPEG_SCAN_SEGMENTS + 2,
+         'JPEG scan cap: crafted empty segments stay within the read-count bound (got ' + counters.reads + ')');
+    }, function (e) {
+      ok(false, 'JPEG scan cap: crafted empty segments resolve rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const bytes = jpegWithLargeMetadata(validJpeg1x1, R.MAX_JPEG_SCAN_BYTES + 1);
+    const counters = { reads: 0 };
+    pending.push(sparseJpegDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      eq(dims, null, 'JPEG scan cap: oversized metadata returns null past the byte cap');
+      ok(counters.reads <= 2 * R.MAX_JPEG_SCAN_SEGMENTS + 2,
+         'JPEG scan cap: oversized metadata stays within the read-count bound (got ' + counters.reads + ')');
+    }, function (e) {
+      ok(false, 'JPEG scan cap: oversized metadata resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const bytes = jpegWithExifAndIccMetadata(validJpeg1x1, 65527, 4 * 1024 * 1024);
+    const counters = { reads: 0 };
+    pending.push(sparseJpegDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      dimsEq(dims, 1, 1, 'JPEG scan cap: large EXIF and ICC metadata still reaches SOF');
+    }, function (e) {
+      ok(false, 'JPEG scan cap: large EXIF and ICC metadata resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
 
   const blobFnMatch = html.match(/function blobToSource\(blob\) \{[\s\S]*?\n  \}(?=\n  function imageRejectionKey)/);
   ok(!!blobFnMatch, 'pixel cap wiring: blobToSource can be extracted for behavioral tests');
