@@ -717,6 +717,19 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
     if (!withAppSegment) return [0xff, 0xd8].concat(sof);
     return [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x41, 0x30].concat(sof);
   }
+  function bmffBox(type, payload) {
+    return be32(payload.length + 8).concat(asciiBytes(type), payload);
+  }
+  function avifBytes(w, h, majorBrand, compatibleBrand) {
+    const major = asciiBytes(majorBrand || 'avif');
+    const compat = asciiBytes(compatibleBrand === undefined ? 'avif' : compatibleBrand);
+    const ftypPayload = major.concat([0, 0, 0, 0], compat, asciiBytes('mif1'));
+    const ispePayload = [0, 0, 0, 0].concat(be32(w), be32(h));
+    const ipcoPayload = bmffBox('ispe', ispePayload);
+    const iprpPayload = bmffBox('ipco', ipcoPayload);
+    const metaPayload = [0, 0, 0, 0].concat(bmffBox('iprp', iprpPayload));
+    return bmffBox('ftyp', ftypPayload).concat(bmffBox('meta', metaPayload));
+  }
 
   eq(R.MAX_IMAGE_PIXELS, 16384 * 16384, 'pixel cap: 16384 x 16384');
   ok(typeof R.imageDimsAcceptable === 'function', 'pixel cap: imageDimsAcceptable exists');
@@ -759,6 +772,21 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   dimsEq(headerDims(jpegBytes(0xc2, 642, 482, true)), 642, 482, 'header dims: JPEG scans segments to SOF2');
   eq(headerDims(jpegBytes(0xc0, 640, 480, false).slice(0, 6)), null, 'header dims: truncated JPEG is null');
   eq(headerDims(jpegBytes(0xc0, 0, 480, false)), null, 'header dims: JPEG zero width is null');
+
+  dimsEq(headerDims(avifBytes(640, 480)), 640, 480, 'header dims: AVIF ispe dimensions');
+  dimsEq(headerDims(avifBytes(641, 481, 'avis', 'avis')), 641, 481, 'header dims: AVIF sequence brand dimensions');
+  dimsEq(headerDims(avifBytes(642, 482, 'mif1', 'avif')), 642, 482, 'header dims: AVIF compatible brand dimensions');
+  const avifHugeDims = headerDims(new Uint8Array(avifBytes(50000, 50000)));
+  dimsEq(avifHugeDims, 50000, 50000, 'header dims: AVIF huge dimensions read before decode');
+  ok(avifHugeDims && !dimsAcceptable(avifHugeDims.width, avifHugeDims.height),
+     'header dims: AVIF huge dimensions rejected by pixel cap');
+  const avifBoundaryDims = headerDims(avifBytes(16384, 16384));
+  dimsEq(avifBoundaryDims, 16384, 16384, 'header dims: AVIF boundary dimensions');
+  ok(avifBoundaryDims && dimsAcceptable(avifBoundaryDims.width, avifBoundaryDims.height),
+     'header dims: AVIF exact 16384 x 16384 accepted by pixel cap');
+  eq(headerDims(avifBytes(640, 480).slice(0, avifBytes(640, 480).length - 4)), null, 'header dims: truncated AVIF is null');
+  eq(headerDims(avifBytes(640, 480, 'heic', 'heic')), null, 'header dims: ispe inside non-AVIF ftyp is ignored');
+  eq(headerDims(avifBytes(0, 480)), null, 'header dims: AVIF zero width is null');
 
   const validJpeg1x1 = Uint8Array.from(Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDjqKKK8c98/9k=', 'base64'));
   function patchedJpegDims(baseBytes, w, h) {
