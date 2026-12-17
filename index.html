@@ -492,6 +492,45 @@
         return { width: w, height: h };
       };
       var ascii = function (i, c) { return bytes[i] === c.charCodeAt(0); };
+      var typeEq = function (i, s) {
+        if (i < 0 || i + s.length > len) return false;
+        for (var k = 0; k < s.length; k++) {
+          if (!ascii(i + k, s.charAt(k))) return false;
+        }
+        return true;
+      };
+      var findBox = function (pos, end, type) {
+        while (pos + 8 <= end && pos + 8 <= len) {
+          var size = be32(pos);
+          if (size < 8 || size > end - pos || size > len - pos) return null;
+          if (typeEq(pos + 4, type)) return { start: pos + 8, end: pos + size };
+          pos += size;
+        }
+        return null;
+      };
+      if (len >= 16 && typeEq(4, 'ftyp')) {
+        var ftypSize = be32(0);
+        if (ftypSize < 16 || ftypSize > len) return null;
+        var avifBrand = typeEq(8, 'avif') || typeEq(8, 'avis');
+        for (var brandPos = 16; !avifBrand && brandPos + 4 <= ftypSize; brandPos += 4) {
+          avifBrand = typeEq(brandPos, 'avif') || typeEq(brandPos, 'avis');
+        }
+        if (!avifBrand) return null;
+        var meta = null;
+        var topPos = ftypSize;
+        while (topPos + 8 <= len && !meta) {
+          var topSize = be32(topPos);
+          if (topSize < 8 || topSize > len - topPos) return null;
+          if (typeEq(topPos + 4, 'meta')) meta = { start: topPos + 8, end: topPos + topSize };
+          topPos += topSize;
+        }
+        if (!meta || meta.start + 4 > meta.end) return null;
+        var iprp = findBox(meta.start + 4, meta.end, 'iprp');
+        var ipco = iprp && findBox(iprp.start, iprp.end, 'ipco');
+        var ispe = ipco && findBox(ipco.start, ipco.end, 'ispe');
+        if (!ispe || ispe.start + 12 > ispe.end) return null;
+        return dims(be32(ispe.start + 4), be32(ispe.start + 8));
+      }
       if (len >= 24 && b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4e && b(3) === 0x47 &&
           b(4) === 0x0d && b(5) === 0x0a && b(6) === 0x1a && b(7) === 0x0a &&
           ascii(12, 'I') && ascii(13, 'H') && ascii(14, 'D') && ascii(15, 'R')) {
