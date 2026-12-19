@@ -543,6 +543,7 @@
       if (len >= 26 && ascii(0, 'B') && ascii(1, 'M')) {
         var dibSize = le32u(14);
         if (dibSize === 12) return dims(le16(18), le16(20));
+        if (dibSize >= 16 && dibSize < 40) return dims(le32u(18), le32u(22));
         if (dibSize >= 40) {
           var bmpW = le32s(18), bmpH = le32s(22);
           return dims(bmpW, bmpH < 0 ? -bmpH : bmpH);

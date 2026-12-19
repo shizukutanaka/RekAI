@@ -761,6 +761,11 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   dimsEq(headerDims(bmpBytes(800, -600)), 800, 600, 'header dims: BMP top-down negative height is absolute');
   eq(headerDims(bmpBytes(0, 600)), null, 'header dims: BMP zero width is null');
   eq(headerDims(bmpBytes(800, 600).slice(0, 20)), null, 'header dims: truncated BMP is null');
+  const bmpFixture = function (name) {
+    return new Uint8Array(fs.readFileSync(path.join(__dirname, 'fixtures', 'bmp', name)));
+  };
+  dimsEq(headerDims(bmpFixture('pal8os2v2-16.bmp')), 127, 64, 'header dims: BMP Suite OS/2 v2 16-byte DIB dimensions');
+  dimsEq(headerDims(bmpFixture('rgb24.bmp')), 127, 64, 'header dims: BMP Suite simple BMP dimensions');
 
   dimsEq(headerDims(webpLossyBytes(640, 480)), 640, 480, 'header dims: WebP lossy dimensions');
   dimsEq(headerDims(webpLosslessBytes(641, 481)), 641, 481, 'header dims: WebP lossless dimensions');

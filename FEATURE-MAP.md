@@ -132,7 +132,7 @@ rg -n 'MAX_IMAGE_EDGE|MAX_SOURCE_EDGE|MIN_CROP_PX|MAX_HISTORY_TEXT_LENGTH|HISTOR
 node tests/run-tests.js   # または npm test
 ```
 
-2026-12-14 に基礎コミットで実行した結果は `RekAI tests: 511 passed, 0 failed`。この地図追加後にも同じコマンドを実行し、`511 passed, 0 failed` を確認した。2026-12-16 の JPEG SOF 走査修正後は `576 passed, 0 failed`、2026-12-17 の JPEG 走査上限追加後は `587 passed, 0 failed` を確認した。CI は Node 20/22 で同じ `node tests/run-tests.js` を実行する。
+2026-12-14 に基礎コミットで実行した結果は `RekAI tests: 511 passed, 0 failed`。この地図追加後にも同じコマンドを実行し、`511 passed, 0 failed` を確認した。2026-12-16 の JPEG SOF 走査修正後は `576 passed, 0 failed`、2026-12-17 の JPEG 走査上限追加後は `587 passed, 0 failed`、2026-12-20 の BMP OS/2 v2 短縮ヘッダ修正後は `599 passed, 0 failed` を確認した。CI は Node 20/22 で同じ `node tests/run-tests.js` を実行する。
 
 実 UI の再検証には `tests/electron-verify.js` がある。Electron 実行環境を用意し、例として `xvfb-run -a <electron-binary> tests/electron-verify.js` で実行する。これは CI 対象外で、実行すると `docs/screenshot-confirm.png`, `docs/screenshot-en.png`, `docs/screenshot-ja.png` を書き換える点に注意する。実 API には接続しない。
 
