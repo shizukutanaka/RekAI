@@ -6,6 +6,7 @@
    Run: node tests/run-tests.js */
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const htmlPath = path.join(__dirname, '..', 'index.html');
 const html = fs.readFileSync(htmlPath, 'utf8');
@@ -47,7 +48,7 @@ function runPersistence(seed, after, storageOptions) {
     settings: { preset: 'custom', endpoint: '', model: '', apiKey: '', confirmBeforeSend: true },
     history: []
   };
-  const src = constants + persistence + '\nloadAll();\nvar historyAfterLoad = state.history.slice();\nvar backupAfterLoad = map.get(R.HISTORY_CORRUPT_BACKUP_KEY);\n' + (after || '') + '\nreturn { state: state, historyAfterLoad: historyAfterLoad, backupAfterLoad: backupAfterLoad, storageReadFailed: storageReadFailed, corruptHistoryFound: corruptHistoryFound, corruptHistoryBackupFailed: corruptHistoryBackupFailed, values: Object.fromEntries(map), writes: writes };';
+  const src = constants + persistence + '\nloadAll();\nvar historyAfterLoad = state.history.slice();\nvar backupAfterLoad = map.get(R.HISTORY_CORRUPT_BACKUP_KEY);\n' + (after || '') + '\nreturn { state: state, historyAfterLoad: historyAfterLoad, backupAfterLoad: backupAfterLoad, storageReadFailed: storageReadFailed, corruptSettingsFound: typeof corruptSettingsFound !== "undefined" ? corruptSettingsFound : null, corruptHistoryFound: corruptHistoryFound, corruptHistoryBackupFailed: corruptHistoryBackupFailed, values: Object.fromEntries(map), writes: writes };';
   return new Function('R', 'state', 'localStorage', 'navigator', 'map', 'writes', src)(R, state, storage, { language: 'ja-JP' }, map, writes);
 }
 
@@ -155,6 +156,35 @@ eq(R.validateSettings(null).ok, false, 'null settings not ok');
 ok(/clearHistoryBtn\.addEventListener\('click', function \(\) \{[\s\S]{0,180}removeStorage\(R\.HISTORY_CORRUPT_BACKUP_KEY\)/.test(html), 'clear history wiring removes the corruption backup');
 ok(/corruptHistoryFound/.test(html) && /historyCorruptBackedUp/.test(html) && /historyCorruptNoBackup/.test(html), 'startup wires corrupt-history visibility');
 
+/* ---- corrupted settings are visible and are not silently overwritten ---- */
+{
+  const brokenSettings = '{"endpoint":"http://localhost:8080/v1","model":';
+  const corrupted = runPersistence({ 'rekai.settings.v1': brokenSettings });
+  eq(corrupted.corruptSettingsFound, true, 'corrupt settings probe: broken JSON is detected');
+  eq(corrupted.state.settings, { preset: 'custom', endpoint: '', model: '', apiKey: '', confirmBeforeSend: true },
+     'corrupt settings probe: startup falls back to a clean in-memory default');
+  eq(corrupted.values['rekai.settings.v1'], brokenSettings,
+     'corrupt settings probe: the original stored value is left intact');
+  for (const malformed of [
+    JSON.stringify([]),
+    JSON.stringify({ endpoint: 'http://localhost:8080/v1', model: 42 }),
+    JSON.stringify({ endpoint: 'http://localhost:8080/v1', model: 'm', confirmBeforeSend: 'false' })
+  ]) {
+    eq(runPersistence({ 'rekai.settings.v1': malformed }).corruptSettingsFound, true,
+       'corrupt settings probe: malformed shape is detected ' + malformed);
+  }
+  const partial = runPersistence({ 'rekai.settings.v1': JSON.stringify({ endpoint: 'http://localhost:8080/v1', model: 42, apiKey: 'key' }) });
+  eq(partial.state.settings.endpoint, 'http://localhost:8080/v1',
+     'corrupt settings probe: valid sibling fields still survive partial corruption');
+  eq(partial.state.settings.model, '', 'corrupt settings probe: the malformed field itself falls back');
+  eq(runPersistence({ 'rekai.settings.v1': JSON.stringify({ endpoint: 'http://localhost:8080/v1', model: 'm' }) }).corruptSettingsFound,
+     false, 'corrupt settings probe: valid settings with omitted optional fields are not corrupt');
+  ok(/settingsCorrupt/.test(html), 'startup wires corrupt-settings visibility');
+  for (const lang of R.LANGS) {
+    ok(R.t(lang, 'settingsCorrupt') !== 'settingsCorrupt', 'settingsCorrupt text in ' + lang);
+  }
+}
+
 /* ---- chat URL & headers ---- */
 eq(R.buildChatUrl('http://localhost:8080/v1'), 'http://localhost:8080/v1/chat/completions', 'chat url appended');
 eq(R.buildChatUrl('http://localhost:8080/v1/'), 'http://localhost:8080/v1/chat/completions', 'chat url with trailing slash');
@@ -169,6 +199,8 @@ eq(R.buildHeaders(null), { 'Content-Type': 'application/json' }, 'headers null k
   const b = R.buildRequestBody({ model: 'm1', question: '  what is this? ', defaultQuestion: 'DQ' });
   eq(b.model, 'm1', 'body model');
   eq(b.messages, [{ role: 'user', content: 'what is this?' }], 'body text-only, question trimmed');
+  eq(R.buildRequestBody({ model: '  m1  ', question: 'x' }).model, 'm1',
+     'body model: surrounding whitespace is trimmed like validation expects');
 }
 {
   const img = 'data:image/jpeg;base64,AAAA';
@@ -222,6 +254,24 @@ eq(R.classifyHttpError(500), 'server', 'classify 500');
 eq(R.classifyHttpError(503), 'server', 'classify 503');
 eq(R.classifyHttpError(418), 'unknown-http', 'classify 418');
 
+/* ---- HTTP error bodies: endpoint-provided reasons must survive ---- */
+ok(typeof R.httpErrorInfo === 'function', 'http error info: helper exists');
+if (typeof R.httpErrorInfo === 'function') {
+  eq(R.httpErrorInfo(404, { error: "model 'missing' not found" }),
+     { code: 'api-error', detail: "model 'missing' not found" },
+     'http error info: string error body keeps the endpoint reason');
+  eq(R.httpErrorInfo(401, { error: { message: 'bad key' } }),
+     { code: 'api-error', detail: 'bad key' },
+     'http error info: object error body keeps the endpoint reason');
+  eq(R.httpErrorInfo(503, { error: {} }),
+     { code: 'api-error', detail: 'HTTP 503' },
+     'http error info: empty error object falls back to the status');
+  eq(R.httpErrorInfo(404, null),
+     { code: 'not-found', detail: 'HTTP 404' },
+     'http error info: non-JSON error keeps the classified status');
+  ok(/R\.httpErrorInfo\(res\.status, json\)/.test(html), 'http error wiring: send uses the shared parser');
+}
+
 /* ---- auto-detection: loopback-only candidates, in order ---- */
 eq(R.isLoopbackEndpoint('http://localhost:8080/v1'), true, 'loopback: localhost');
 eq(R.isLoopbackEndpoint('http://127.0.0.1:11434/v1'), true, 'loopback: 127.0.0.1');
@@ -257,6 +307,13 @@ eq(R.parseModelsResponse({ data: [{ id: 'a' }, { name: 'no-id' }, null, { id: ''
    { ok: true, models: ['a'] }, 'parse models drops entries without a string id');
 eq(R.parseModelsResponse({ data: [] }), { ok: true, models: [] }, 'parse models empty list is ok');
 eq(R.parseModelsResponse({ choices: [] }), { ok: false, models: [] }, 'parse models rejects chat-shaped body');
+{
+  const probeStart = html.indexOf('function probeCandidate');
+  const probeEnd = html.indexOf('function runDetection', probeStart);
+  const probeSource = probeStart >= 0 ? html.slice(probeStart, probeEnd) : '';
+  ok(/redirect:\s*'error'/.test(probeSource),
+     'detect probe wiring: redirects are rejected so loopback-only probing cannot leave the device');
+}
 eq(R.parseModelsResponse(null), { ok: false, models: [] }, 'parse models null');
 eq(R.parseModelsResponse('str'), { ok: false, models: [] }, 'parse models non-object');
 
@@ -1270,6 +1327,101 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
      'direct intake: takeImageBlob rejects unacceptable blobs before decoding');
 }
 
+/* ---- service worker behavior: shell cache and share metadata bounds ---- */
+function loadSwHarness(fetchImpl) {
+  const swPath = path.join(__dirname, '..', 'sw.js');
+  const sw = fs.readFileSync(swPath, 'utf8');
+  const listeners = {};
+  const puts = [];
+  const cache = {
+    put(req, res) {
+      puts.push({ url: typeof req === 'string' ? req : req.url, body: res && res.body });
+      return Promise.resolve(true);
+    },
+    delete() { return Promise.resolve(true); },
+    match() { return Promise.resolve(null); }
+  };
+  function MockResponse(body, options) {
+    this.body = body;
+    this.options = options;
+  }
+  MockResponse.redirect = function (url, status) { return { redirectedTo: url, status: status }; };
+  const context = {
+    URL: URL,
+    Promise: Promise,
+    Error: Error,
+    JSON: JSON,
+    Object: Object,
+    caches: {
+      open() { return Promise.resolve(cache); },
+      keys() { return Promise.resolve([]); },
+      delete() { return Promise.resolve(true); },
+      match() { return Promise.resolve(null); }
+    },
+    fetch: fetchImpl,
+    Response: MockResponse,
+    console: console
+  };
+  context.self = {
+    location: new URL('https://app.example/'),
+    registration: { scope: 'https://app.example/' },
+    addEventListener(type, fn) { listeners[type] = fn; },
+    skipWaiting() { return Promise.resolve(); },
+    clients: { claim() { return Promise.resolve(); } }
+  };
+  vm.runInNewContext(sw, context, { filename: 'sw.js' });
+  return { listeners: listeners, puts: puts };
+}
+function triggerSwFetch(harness, req) {
+  let response = null;
+  harness.listeners.fetch({
+    request: req,
+    respondWith(p) { response = p; }
+  });
+  return Promise.resolve(response);
+}
+function flushSwAsync() { return new Promise(function (resolve) { setTimeout(resolve, 0); }); }
+
+pending.push((async function () {
+  const okResponse = { ok: true, clone() { return { ok: true }; } };
+  const harness = loadSwHarness(function () { return Promise.resolve(okResponse); });
+  await triggerSwFetch(harness, { url: 'https://app.example/index.html', method: 'GET', mode: 'navigate' });
+  await flushSwAsync();
+  await triggerSwFetch(harness, { url: 'https://app.example/api/models', method: 'GET', mode: 'cors' });
+  await flushSwAsync();
+  await triggerSwFetch(harness, { url: 'https://app.example/index.html?unchecked=1', method: 'GET', mode: 'navigate' });
+  await flushSwAsync();
+  eq(harness.puts.map(function (p) { return p.url; }), ['https://app.example/index.html'],
+     'sw shell cache: only the exact shell URLs are persisted');
+})());
+
+pending.push((async function () {
+  const harness = loadSwHarness(function () { return Promise.resolve({ ok: false, clone() { return this; } }); });
+  const fields = {
+    title: 't'.repeat(1999) + '😀' + 't'.repeat(4000),
+    text: 'x'.repeat(5000),
+    url: 'u'.repeat(5000)
+  };
+  const expected = R.sharedQuestionText(fields);
+  await triggerSwFetch(harness, {
+    url: 'https://app.example/share-target',
+    method: 'POST',
+    formData() {
+      return Promise.resolve({
+        get(k) { return Object.prototype.hasOwnProperty.call(fields, k) ? fields[k] : null; }
+      });
+    }
+  });
+  eq(harness.puts.length, 1, 'sw share metadata: text-only share stores one inbox entry');
+  if (harness.puts.length === 1) {
+    ok(harness.puts[0].body.length <= R.SHARE_QUESTION_MAX + 64,
+       'sw share metadata: cached text is bounded even when the shared fields are huge (got ' + harness.puts[0].body.length + ')');
+    const stored = JSON.parse(harness.puts[0].body);
+    eq(R.sharedQuestionText(stored), expected,
+       'sw share metadata: bounding the cache preserves the exact visible prefill');
+  }
+})());
+
 /* ---- share intake: service worker contract ---- */
 {
   const swPath = path.join(__dirname, '..', 'sw.js');
@@ -1284,6 +1436,9 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   ok(capMatch && Number(capMatch[1]) * Number(capMatch[2]) * Number(capMatch[3]) === R.MAX_SHARE_IMAGE_BYTES,
      'sw uses the same share image byte cap as the core');
   ok(/file\.size <= MAX_SHARE_IMAGE_BYTES/.test(sw), 'sw enforces the share image byte cap');
+  const questionCapMatch = sw.match(/var SHARE_QUESTION_MAX = ([0-9]+);/);
+  ok(questionCapMatch && Number(questionCapMatch[1]) === R.SHARE_QUESTION_MAX,
+     'sw uses the same shared-question text cap as the core');
   ok(/req\.method === 'POST'/.test(sw) && /formData\(\)/.test(sw), 'sw reads the share POST form data');
   ok(/Response\.redirect\(/.test(sw) && /303/.test(sw) && sw.indexOf('index.html?shared=1') >= 0,
      'sw redirects 303 to the app with the shared flag');
@@ -1305,6 +1460,17 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
     ok(R.t(lang, 'sharedImageReady') !== 'sharedImageReady', 'sharedImageReady text in ' + lang);
     ok(R.t(lang, 'sharedFailed') !== 'sharedFailed', 'sharedFailed text in ' + lang);
   }
+}
+
+/* ---- screen capture error path: a failed play must not leave capture running ---- */
+{
+  const captureStart = html.indexOf('function captureScreen');
+  const captureEnd = html.indexOf('/* ---------- ask the user', captureStart);
+  const captureSource = captureStart >= 0 ? html.slice(captureStart, captureEnd) : '';
+  ok(/var stopCapture = function \(\) \{\s*stream\.getTracks\(\)\.forEach[\s\S]{0,120}els\.video\.srcObject = null/.test(captureSource),
+     'screen capture wiring: cleanup stops every acquired track and detaches the video');
+  ok(/play\(.*\)\.then\(function \(\) \{ return stream; \}, function \(playError\) \{\s*stopCapture\(\);\s*throw playError/.test(captureSource),
+     'screen capture wiring: play failure cleans up before surfacing the error');
 }
 
 /* ---- cancel an in-flight ask: a user cancel is not a failure ---- */
