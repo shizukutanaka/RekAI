@@ -499,30 +499,46 @@
         }
         return true;
       };
+      var boxAt = function (pos, end, allowZeroToEnd) {
+        if (pos + 8 > end || pos + 8 > len) return null;
+        var size32 = be32(pos);
+        var header = 8;
+        var size = size32;
+        if (size32 === 1) {
+          if (pos + 16 > end || pos + 16 > len) return null;
+          size = be32(pos + 8) * 4294967296 + be32(pos + 12);
+          header = 16;
+        } else if (size32 === 0) {
+          if (!allowZeroToEnd) return null;
+          size = end - pos;
+        }
+        if (size < header || size > end - pos || size > len - pos) return null;
+        return { start: pos + header, end: pos + size };
+      };
       var findBox = function (pos, end, type) {
         while (pos + 8 <= end && pos + 8 <= len) {
-          var size = be32(pos);
-          if (size < 8 || size > end - pos || size > len - pos) return null;
-          if (typeEq(pos + 4, type)) return { start: pos + 8, end: pos + size };
-          pos += size;
+          var box = boxAt(pos, end, false);
+          if (!box) return null;
+          if (typeEq(pos + 4, type)) return box;
+          pos = box.end;
         }
         return null;
       };
-      if (len >= 16 && typeEq(4, 'ftyp')) {
-        var ftypSize = be32(0);
-        if (ftypSize < 16 || ftypSize > len) return null;
-        var avifBrand = typeEq(8, 'avif') || typeEq(8, 'avis');
-        for (var brandPos = 16; !avifBrand && brandPos + 4 <= ftypSize; brandPos += 4) {
+      var ftypBox = len >= 16 ? boxAt(0, len, true) : null;
+      if (ftypBox && typeEq(4, 'ftyp')) {
+        if (ftypBox.end - ftypBox.start < 8) return null;
+        var avifBrand = typeEq(ftypBox.start, 'avif') || typeEq(ftypBox.start, 'avis');
+        for (var brandPos = ftypBox.start + 8; !avifBrand && brandPos + 4 <= ftypBox.end; brandPos += 4) {
           avifBrand = typeEq(brandPos, 'avif') || typeEq(brandPos, 'avis');
         }
         if (!avifBrand) return null;
         var meta = null;
-        var topPos = ftypSize;
+        var topPos = ftypBox.end;
         while (topPos + 8 <= len && !meta) {
-          var topSize = be32(topPos);
-          if (topSize < 8 || topSize > len - topPos) return null;
-          if (typeEq(topPos + 4, 'meta')) meta = { start: topPos + 8, end: topPos + topSize };
-          topPos += topSize;
+          var topBox = boxAt(topPos, len, true);
+          if (!topBox) return null;
+          if (typeEq(topPos + 4, 'meta')) meta = topBox;
+          topPos = topBox.end;
         }
         if (!meta || meta.start + 4 > meta.end) return null;
         var iprp = findBox(meta.start + 4, meta.end, 'iprp');
@@ -602,28 +618,30 @@
       return null;
     } catch (e) { return null; }
   };
+  function rangeValueBytes(v) {
+    if (!v) return null;
+    if (typeof Uint8Array !== 'undefined' && v instanceof Uint8Array) return v;
+    if (typeof ArrayBuffer !== 'undefined' && v instanceof ArrayBuffer) return new Uint8Array(v);
+    if (typeof v.length === 'number') return v;
+    return null;
+  }
+  function readRangeBytes(readRange, start, end) {
+    var out = null;
+    try { out = readRange(start, end); } catch (e) { return Promise.resolve(null); }
+    if (!out || typeof out.then !== 'function') out = Promise.resolve(out);
+    return out.then(rangeValueBytes, function () { return null; });
+  }
   REKAI.MAX_JPEG_SCAN_SEGMENTS = 192;
   REKAI.MAX_JPEG_SCAN_BYTES = 8 * 1024 * 1024;
   REKAI.jpegHeaderDimsFromReader = function (readRange, size) {
-    function asBytes(v) {
-      if (!v) return null;
-      if (typeof Uint8Array !== 'undefined' && v instanceof Uint8Array) return v;
-      if (typeof ArrayBuffer !== 'undefined' && v instanceof ArrayBuffer) return new Uint8Array(v);
-      if (typeof v.length === 'number') return v;
-      return null;
-    }
     function byteAt(bytes, i) { return bytes[i] & 255; }
     function be16(bytes, i) { return (byteAt(bytes, i) << 8) | byteAt(bytes, i + 1); }
     function dims(w, h) {
       if (typeof w !== 'number' || typeof h !== 'number' || !isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) return null;
       return { width: w, height: h };
     }
-    function read(start, end) {
-      var out = null;
-      try { out = readRange(start, end); } catch (e) { return Promise.resolve(null); }
-      if (!out || typeof out.then !== 'function') out = Promise.resolve(out);
-      return out.then(asBytes, function () { return null; });
-    }
+    function read(start, end) { return readRangeBytes(readRange, start, end); }
+    var JPEG_FILL_PROBE_BYTES = 4096;
     function scan(pos, segments, scannedBytes) {
       segments = segments || 0;
       scannedBytes = scannedBytes || 0;
@@ -633,16 +651,23 @@
         var i = 1;
         while (i < probe.length && byteAt(probe, i) === 0xff) i++;
         if (i >= probe.length) {
-          var fillAdvance = probe.length - 1;
-          if (scannedBytes + fillAdvance > REKAI.MAX_JPEG_SCAN_BYTES) return null;
-          return scan(pos + fillAdvance, segments, scannedBytes + fillAdvance);
+          var overlapStart = pos + probe.length - 1;
+          return read(overlapStart, overlapStart + JPEG_FILL_PROBE_BYTES).then(function (fill) {
+            if (!fill || !fill.length || byteAt(fill, 0) !== 0xff) return null;
+            var j = 1;
+            while (j < fill.length && byteAt(fill, j) === 0xff) j++;
+            var fillAdvance = probe.length + j - 2;
+            if (scannedBytes + fillAdvance > REKAI.MAX_JPEG_SCAN_BYTES) return null;
+            return scan(pos + fillAdvance, segments, scannedBytes + fillAdvance);
+          });
         }
         var marker = byteAt(probe, i);
         var after = pos + i + 1;
         if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
           var markerAdvance = after - pos;
           if (scannedBytes + markerAdvance > REKAI.MAX_JPEG_SCAN_BYTES) return null;
-          return scan(after, segments, scannedBytes + markerAdvance);
+          if (segments + 1 > REKAI.MAX_JPEG_SCAN_SEGMENTS) return null;
+          return scan(after, segments + 1, scannedBytes + markerAdvance);
         }
         if (marker === 0xd9 || marker === 0xda) return null;
         if (marker !== 0xc0 && marker !== 0xc1 && marker !== 0xc2 && segments + 1 > REKAI.MAX_JPEG_SCAN_SEGMENTS) return null;
@@ -668,6 +693,79 @@
     return read(0, 2).then(function (sig) {
       if (!sig || sig.length < 2 || byteAt(sig, 0) !== 0xff || byteAt(sig, 1) !== 0xd8) return null;
       return scan(2);
+    }, function () { return null; });
+  };
+  REKAI.MAX_AVIF_SCAN_BOXES = 1024;
+  REKAI.MAX_AVIF_METADATA_BYTES = 1024 * 1024;
+  REKAI.MAX_AVIF_FTYP_BYTES = 4096;
+  REKAI.avifHeaderDimsFromReader = function (readRange, size) {
+    function byteAt(bytes, i) { return bytes[i] & 255; }
+    function be32(bytes, i) { return byteAt(bytes, i) * 16777216 + (byteAt(bytes, i + 1) << 16) + (byteAt(bytes, i + 2) << 8) + byteAt(bytes, i + 3); }
+    function typeEq(bytes, pos, text) {
+      if (!bytes || pos < 0 || pos + text.length > bytes.length) return false;
+      for (var i = 0; i < text.length; i++) {
+        if (byteAt(bytes, pos + i) !== text.charCodeAt(i)) return false;
+      }
+      return true;
+    }
+    function read(start, end) { return readRangeBytes(readRange, start, end); }
+    function parseBox(bytes, pos) {
+      if (!bytes || bytes.length < 8) return null;
+      var size32 = be32(bytes, 0);
+      var header = 8;
+      var boxSize = size32;
+      if (size32 === 1) {
+        if (bytes.length < 16) return null;
+        boxSize = be32(bytes, 8) * 4294967296 + be32(bytes, 12);
+        header = 16;
+      } else if (size32 === 0) {
+        boxSize = size - pos;
+      }
+      if (!isFinite(boxSize) || boxSize < header || boxSize > size - pos) return null;
+      return { size: boxSize, header: header };
+    }
+    function hasAvifBrand(ftyp, box) {
+      if (!ftyp || ftyp.length < box.size || box.size - box.header < 8) return false;
+      var found = typeEq(ftyp, box.header, 'avif') || typeEq(ftyp, box.header, 'avis');
+      for (var pos = box.header + 8; !found && pos + 4 <= box.size; pos += 4) {
+        found = typeEq(ftyp, pos, 'avif') || typeEq(ftyp, pos, 'avis');
+      }
+      return found;
+    }
+    function dimsFromMeta(metaBytes) {
+      var ftyp = [
+        0, 0, 0, 24, 102, 116, 121, 112,
+        97, 118, 105, 102, 0, 0, 0, 0,
+        97, 118, 105, 102, 109, 105, 102, 49
+      ];
+      var bytes = new Uint8Array(ftyp.length + metaBytes.length);
+      bytes.set(ftyp, 0);
+      bytes.set(metaBytes, ftyp.length);
+      return REKAI.imageHeaderDims(bytes);
+    }
+    function scan(pos, scannedBoxes) {
+      if (scannedBoxes >= REKAI.MAX_AVIF_SCAN_BOXES || pos + 8 > size) return Promise.resolve(null);
+      return read(pos, Math.min(pos + 16, size)).then(function (head) {
+        var box = parseBox(head, pos);
+        if (!box) return null;
+        if (!typeEq(head, 4, 'meta')) {
+          return scan(pos + box.size, scannedBoxes + 1);
+        }
+        if (box.size > REKAI.MAX_AVIF_METADATA_BYTES) return null;
+        return read(pos, pos + box.size).then(function (metaBytes) {
+          if (!metaBytes || metaBytes.length < box.size) return null;
+          return dimsFromMeta(metaBytes);
+        });
+      });
+    }
+    if (typeof readRange !== 'function' || typeof size !== 'number' || !isFinite(size) || size < 16) return Promise.resolve(null);
+    return read(0, 16).then(function (head) {
+      var ftypBox = parseBox(head, 0);
+      if (!ftypBox || !typeEq(head, 4, 'ftyp') || ftypBox.size > REKAI.MAX_AVIF_FTYP_BYTES) return null;
+      return read(0, ftypBox.size).then(function (ftyp) {
+        if (!hasAvifBrand(ftyp, ftypBox)) return null;
+        return scan(ftypBox.size, 0);
+      });
     }, function () { return null; });
   };
   /* Region crop: the captured frame is kept in memory at up to MAX_SOURCE_EDGE
@@ -777,7 +875,7 @@
     var m = (typeof max === 'number' && max > 0) ? max : REKAI.MAX_HISTORY;
     return list.slice(-m);
   };
-  REKAI.sanitizeHistory = function (parsed) {
+  function normalizeHistoryEntries(parsed) {
     if (!Array.isArray(parsed)) return [];
     var out = [];
     for (var i = 0; i < parsed.length; i++) {
@@ -786,7 +884,10 @@
         out.push({ q: REKAI.truncateText(e.q, REKAI.MAX_HISTORY_TEXT_LENGTH), a: REKAI.truncateText(e.a, REKAI.MAX_HISTORY_TEXT_LENGTH), ts: typeof e.ts === 'number' && isFinite(e.ts) ? e.ts : 0 });
       }
     }
-    return REKAI.trimHistory(out);
+    return out;
+  }
+  REKAI.sanitizeHistory = function (parsed) {
+    return REKAI.trimHistory(normalizeHistoryEntries(parsed));
   };
   REKAI.HISTORY_CORRUPT_BACKUP_KEY = 'rekai.history.v1.corrupt-backup';
   REKAI.parseStoredHistory = function (text) {
@@ -824,15 +925,14 @@
     return 'rekai-history-' + d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + '.json';
   };
   /* parseHistoryFile deliberately returns every valid entry without a
-     count cap: the count bound lives in the consumer (mergeHistory ->
-     sanitizeHistory -> trimHistory to MAX_HISTORY), the same split as
-     parseStoredHistory. Cost stays bounded because the byte cap above
-     (MAX_HISTORY_FILE_BYTES, also pre-checked on file.size by the import
-     handler) limits how many entries a file can carry; measured worst
-     case (~160k minimal distinct entries in a 5 MiB file) parses and
-     merges in about a second. Do not add a count cap here: truncating
-     at parse time would drop entries before mergeHistory can dedupe
-     and would silently lose distinct imported entries. */
+     count cap: mergeHistory dedupes the whole normalized list and applies
+     MAX_HISTORY only to the merged result. Cost stays bounded because the
+     byte cap above (MAX_HISTORY_FILE_BYTES, also pre-checked on file.size
+     by the import handler) limits how many entries a file can carry;
+     measured worst case (~160k minimal distinct entries in a 5 MiB file)
+     parses and merges in about a second. Do not add a count cap here or
+     before dedupe: truncating early would silently lose distinct imported
+     entries. */
   REKAI.parseHistoryFile = function (text) {
     if (typeof text !== 'string' || !text) return { ok: false, error: 'empty' };
     if (text.length > REKAI.MAX_HISTORY_FILE_BYTES) return { ok: false, error: 'too-large' };
@@ -854,12 +954,12 @@
     return { ok: true, entries: out };
   };
   REKAI.mergeHistory = function (existing, incoming) {
-    var base = REKAI.sanitizeHistory(existing);
+    var base = normalizeHistoryEntries(existing);
     var seen = {};
     function key(e) { return JSON.stringify([e.ts, e.q, e.a]); }
     for (var i = 0; i < base.length; i++) seen[key(base[i])] = true;
     var added = [];
-    var inc = REKAI.sanitizeHistory(incoming);
+    var inc = normalizeHistoryEntries(incoming);
     for (var j = 0; j < inc.length; j++) {
       var k = key(inc[j]);
       if (!seen[k]) { seen[k] = true; added.push(inc[j]); }
@@ -1536,12 +1636,22 @@
     setImage(encodeView(), true);
   }
   function blobToSource(blob) {
+    function pixelCapError() {
+      var err = new Error('image pixel count exceeds limit');
+      err.rekaiImageRejectionKey = 'imageRejectedTooLarge';
+      return err;
+    }
     function decode() {
       return new Promise(function (resolve, reject) {
         var url = URL.createObjectURL(blob);
         var img = new Image();
         img.onload = function () {
           try {
+            if (!R.imageDimsAcceptable(img.naturalWidth, img.naturalHeight)) {
+              URL.revokeObjectURL(url);
+              reject(pixelCapError());
+              return;
+            }
             var cv = toSourceCanvas(img, img.naturalWidth, img.naturalHeight);
             URL.revokeObjectURL(url);
             resolve(cv);
@@ -1567,19 +1677,22 @@
         return { dims: bytes ? R.imageHeaderDims(bytes) : null };
       });
     }
-    return readRange(0, 2).then(function (sig) {
+    return readRange(0, 16).then(function (sig) {
       if (sig && sig.length >= 2 && sig[0] === 0xff && sig[1] === 0xd8 && typeof R.jpegHeaderDimsFromReader === 'function') {
         return R.jpegHeaderDimsFromReader(readRange, typeof blob.size === 'number' ? blob.size : undefined).then(function (dims) {
           return { dims: dims };
         });
       }
+      if (sig && sig.length >= 8 && sig[4] === 102 && sig[5] === 116 && sig[6] === 121 && sig[7] === 112 &&
+          typeof R.avifHeaderDimsFromReader === 'function') {
+        return R.avifHeaderDimsFromReader(readRange, typeof blob.size === 'number' ? blob.size : undefined).then(function (dims) {
+          if (dims) return { dims: dims };
+          return legacyHeaderCheck();
+        });
+      }
       return legacyHeaderCheck();
     }).then(function (check) {
-      if (check && check.dims && !R.imageDimsAcceptable(check.dims.width, check.dims.height)) {
-        var err = new Error('image pixel count exceeds limit');
-        err.rekaiImageRejectionKey = 'imageRejectedTooLarge';
-        throw err;
-      }
+      if (check && check.dims && !R.imageDimsAcceptable(check.dims.width, check.dims.height)) throw pixelCapError();
       return decode();
     });
   }

@@ -644,8 +644,18 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   eq(noTrim.added, 2, 'kept: added counts distinct new entries');
   eq(noTrim.kept, 2, 'kept: equals added when nothing is trimmed');
   const full = R.mergeHistory([], seq('m', 80, 1000));
-  eq(full.kept, full.added, 'kept: equals added for an over-cap file into an empty history');
+  eq(full.added, 80, 'kept: added counts every distinct entry in an over-cap file');
   eq(full.kept, R.MAX_HISTORY, 'kept: over-cap file into empty history keeps MAX_HISTORY');
+  const duplicateHeavy = [];
+  for (let ui = 0; ui < 10; ui++) duplicateHeavy.push({ q: 'unique-' + ui, a: 'a', ts: ui });
+  for (let di = 10; di < 35; di++) {
+    duplicateHeavy.push({ q: 'dup-' + di, a: 'a', ts: di });
+    duplicateHeavy.push({ q: 'dup-' + di, a: 'a', ts: di });
+  }
+  const duplicateMerged = R.mergeHistory([], duplicateHeavy);
+  eq(duplicateMerged.added, 35, 'merge regression: dedupe happens before the final count cap');
+  eq(duplicateMerged.history.length, 35, 'merge regression: unique entries before duplicate runs are not silently dropped');
+  eq(duplicateMerged.history[0].q, 'unique-0', 'merge regression: the first surviving entry is the oldest unique one');
   const allOlder = R.mergeHistory(seq('e', 50, 10000), seq('o', 30, 1));
   eq(allOlder.added, 30, 'kept: older distinct entries still count as added');
   eq(allOlder.kept, 0, 'kept: zero when every imported entry sorts older than a full history');
@@ -654,7 +664,7 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   eq(mixed.added, 30, 'kept: mixed file counts all distinct new entries as added');
   eq(mixed.kept, 15, 'kept: only the newer half of a mixed file survives the trim');
   const displaced = R.mergeHistory(seq('i', 30, 5000), seq('j', 80, 1000));
-  eq(displaced.added, 50, 'kept: added is bounded by the sanitized incoming list');
+  eq(displaced.added, 80, 'kept: added counts all distinct incoming entries before the final trim');
   eq(displaced.kept, 20, 'kept: only the newest imported entries survive against a newer existing history');
   ok(/merged\.kept === merged\.added/.test(html) &&
      /t\('historyImported'\) \+ merged\.kept \+ t\('historyImportKeptOf'\) \+ merged\.added \+ t\('historyImportKeptTail'\)/.test(html),
@@ -720,15 +730,58 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   function bmffBox(type, payload) {
     return be32(payload.length + 8).concat(asciiBytes(type), payload);
   }
-  function avifBytes(w, h, majorBrand, compatibleBrand) {
+  function avifPayloads(w, h, majorBrand, compatibleBrand) {
     const major = asciiBytes(majorBrand || 'avif');
     const compat = asciiBytes(compatibleBrand === undefined ? 'avif' : compatibleBrand);
     const ftypPayload = major.concat([0, 0, 0, 0], compat, asciiBytes('mif1'));
     const ispePayload = [0, 0, 0, 0].concat(be32(w), be32(h));
     const ipcoPayload = bmffBox('ispe', ispePayload);
     const iprpPayload = bmffBox('ipco', ipcoPayload);
-    const metaPayload = [0, 0, 0, 0].concat(bmffBox('iprp', iprpPayload));
-    return bmffBox('ftyp', ftypPayload).concat(bmffBox('meta', metaPayload));
+    return { ftyp: ftypPayload, meta: [0, 0, 0, 0].concat(bmffBox('iprp', iprpPayload)) };
+  }
+  function avifBytes(w, h, majorBrand, compatibleBrand) {
+    const p = avifPayloads(w, h, majorBrand, compatibleBrand);
+    return bmffBox('ftyp', p.ftyp).concat(bmffBox('meta', p.meta));
+  }
+  function bmffExtendedBox(type, payload) {
+    return [0, 0, 0, 1].concat(asciiBytes(type), [0, 0, 0, 0], be32(payload.length + 16), payload);
+  }
+  function avifBytesExtendedMeta(w, h) {
+    const p = avifPayloads(w, h);
+    return bmffBox('ftyp', p.ftyp).concat(bmffExtendedBox('meta', p.meta));
+  }
+  function avifBytesZeroMeta(w, h) {
+    const p = avifPayloads(w, h);
+    return bmffBox('ftyp', p.ftyp).concat([0, 0, 0, 0], asciiBytes('meta'), p.meta);
+  }
+  function avifBytesExtendedFtyp(w, h) {
+    const p = avifPayloads(w, h);
+    return bmffExtendedBox('ftyp', p.ftyp).concat(bmffBox('meta', p.meta));
+  }
+  function bmffFreeBox(totalBytes) {
+    return be32(totalBytes).concat(asciiBytes('free'), new Array(totalBytes - 8).fill(0));
+  }
+  function insertBeforeAvifMeta(bytes, insertion) {
+    const ftypSize = bytes[0] * 16777216 + bytes[1] * 65536 + bytes[2] * 256 + bytes[3];
+    return bytes.slice(0, ftypSize).concat(insertion, bytes.slice(ftypSize));
+  }
+  function avifBytesLateMeta(w, h, paddingBytes) {
+    return insertBeforeAvifMeta(avifBytes(w, h), bmffFreeBox(paddingBytes));
+  }
+  function avifBytesBoxFlood(w, h, boxCount) {
+    let insertion = [];
+    for (let i = 0; i < boxCount; i++) insertion = insertion.concat(bmffFreeBox(8));
+    return insertBeforeAvifMeta(avifBytes(w, h), insertion);
+  }
+  function avifBytesLargeFtyp(w, h, totalBytes) {
+    const p = avifPayloads(w, h);
+    const padding = new Array(totalBytes - 8 - p.ftyp.length).fill(0);
+    return bmffBox('ftyp', p.ftyp.concat(padding)).concat(bmffBox('meta', p.meta));
+  }
+  function avifBytesLargeMeta(w, h, totalBytes) {
+    const p = avifPayloads(w, h);
+    const paddingBytes = totalBytes - 8 - p.meta.length;
+    return bmffBox('ftyp', p.ftyp).concat(be32(totalBytes), asciiBytes('meta'), p.meta.concat(bmffFreeBox(paddingBytes)));
   }
 
   eq(R.MAX_IMAGE_PIXELS, 16384 * 16384, 'pixel cap: 16384 x 16384');
@@ -781,6 +834,9 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   dimsEq(headerDims(avifBytes(640, 480)), 640, 480, 'header dims: AVIF ispe dimensions');
   dimsEq(headerDims(avifBytes(641, 481, 'avis', 'avis')), 641, 481, 'header dims: AVIF sequence brand dimensions');
   dimsEq(headerDims(avifBytes(642, 482, 'mif1', 'avif')), 642, 482, 'header dims: AVIF compatible brand dimensions');
+  dimsEq(headerDims(avifBytesExtendedMeta(643, 483)), 643, 483, 'header dims regression: AVIF extended-size meta box dimensions');
+  dimsEq(headerDims(avifBytesZeroMeta(644, 484)), 644, 484, 'header dims regression: AVIF size-zero meta box dimensions');
+  dimsEq(headerDims(avifBytesExtendedFtyp(645, 485)), 645, 485, 'header dims regression: AVIF extended-size ftyp box dimensions');
   const avifHugeDims = headerDims(new Uint8Array(avifBytes(50000, 50000)));
   dimsEq(avifHugeDims, 50000, 50000, 'header dims: AVIF huge dimensions read before decode');
   ok(avifHugeDims && !dimsAcceptable(avifHugeDims.width, avifHugeDims.height),
@@ -792,6 +848,88 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
   eq(headerDims(avifBytes(640, 480).slice(0, avifBytes(640, 480).length - 4)), null, 'header dims: truncated AVIF is null');
   eq(headerDims(avifBytes(640, 480, 'heic', 'heic')), null, 'header dims: ispe inside non-AVIF ftyp is ignored');
   eq(headerDims(avifBytes(0, 480)), null, 'header dims: AVIF zero width is null');
+
+  eq(R.MAX_AVIF_SCAN_BOXES, 1024, 'AVIF scan cap: box limit is the recorded value');
+  eq(R.MAX_AVIF_METADATA_BYTES, 1024 * 1024, 'AVIF scan cap: metadata byte limit is the recorded value');
+  eq(R.MAX_AVIF_FTYP_BYTES, 4096, 'AVIF scan cap: ftyp byte limit is the recorded value');
+  ok(typeof R.avifHeaderDimsFromReader === 'function', 'pixel cap: sparse AVIF header reader exists');
+  const sparseAvifDims = typeof R.avifHeaderDimsFromReader === 'function' ? R.avifHeaderDimsFromReader : function () { return Promise.resolve(null); };
+  const lateAvif = avifBytesLateMeta(646, 486, 270 * 1024);
+  eq(headerDims(lateAvif.slice(0, 256 * 1024)), null, 'header dims regression fixture: AVIF meta is beyond the old 256 KiB window');
+  pending.push(sparseAvifDims(sparseJpegReader(lateAvif, { reads: 0 }), lateAvif.length).then(function (dims) {
+    dimsEq(dims, 646, 486, 'header dims regression: sparse AVIF reader crosses large padding boxes');
+  }, function (e) {
+    ok(false, 'header dims regression: sparse AVIF reader resolves rather than throwing (' + (e && e.message) + ')');
+  }));
+  {
+    const flooded = avifBytesBoxFlood(647, 487, R.MAX_AVIF_SCAN_BOXES + 1);
+    const counters = { reads: 0 };
+    pending.push(sparseAvifDims(sparseJpegReader(flooded, counters), flooded.length).then(function (dims) {
+      eq(dims, null, 'AVIF scan cap: box flood returns null past the box cap');
+      ok(counters.reads <= R.MAX_AVIF_SCAN_BOXES + 3,
+         'AVIF scan cap: box flood stays within the read-count bound (got ' + counters.reads + ')');
+    }, function (e) {
+      ok(false, 'AVIF scan cap: box flood resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const boundary = avifBytesBoxFlood(652, 492, R.MAX_AVIF_SCAN_BOXES - 1);
+    pending.push(sparseAvifDims(sparseJpegReader(boundary, { reads: 0 }), boundary.length).then(function (dims) {
+      dimsEq(dims, 652, 492, 'AVIF scan cap: exactly the box cap still reaches meta');
+    }, function (e) {
+      ok(false, 'AVIF scan cap: exact box cap resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const bytes = avifBytesLargeFtyp(654, 494, R.MAX_AVIF_FTYP_BYTES);
+    pending.push(sparseAvifDims(sparseJpegReader(bytes, { reads: 0 }), bytes.length).then(function (dims) {
+      dimsEq(dims, 654, 494, 'AVIF scan cap: exactly the ftyp byte cap still reaches meta');
+    }, function (e) {
+      ok(false, 'AVIF scan cap: exact ftyp byte cap resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const bytes = avifBytesLargeFtyp(648, 488, R.MAX_AVIF_FTYP_BYTES + 1);
+    const counters = { reads: 0 };
+    pending.push(sparseAvifDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      eq(dims, null, 'AVIF scan cap: oversized ftyp returns null');
+      ok(counters.reads <= 1, 'AVIF scan cap: oversized ftyp is rejected after the header read (got ' + counters.reads + ')');
+    }, function (e) {
+      ok(false, 'AVIF scan cap: oversized ftyp resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const bytes = avifBytesLargeMeta(653, 493, R.MAX_AVIF_METADATA_BYTES);
+    pending.push(sparseAvifDims(sparseJpegReader(bytes, { reads: 0 }), bytes.length).then(function (dims) {
+      dimsEq(dims, 653, 493, 'AVIF scan cap: exactly the metadata byte cap still reaches ispe');
+    }, function (e) {
+      ok(false, 'AVIF scan cap: exact metadata byte cap resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const bytes = avifBytesLargeMeta(649, 489, R.MAX_AVIF_METADATA_BYTES + 1);
+    const counters = { reads: 0 };
+    pending.push(sparseAvifDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      eq(dims, null, 'AVIF scan cap: oversized meta returns null');
+      ok(counters.reads <= 3, 'AVIF scan cap: oversized meta is not read in full (got ' + counters.reads + ')');
+    }, function (e) {
+      ok(false, 'AVIF scan cap: oversized meta resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const extended = avifBytesExtendedFtyp(650, 490);
+    pending.push(sparseAvifDims(sparseJpegReader(extended, { reads: 0 }), extended.length).then(function (dims) {
+      dimsEq(dims, 650, 490, 'header dims regression: sparse AVIF reader handles extended-size ftyp');
+    }, function (e) {
+      ok(false, 'header dims regression: sparse extended-ftyp AVIF resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+    const zero = avifBytesZeroMeta(651, 491);
+    pending.push(sparseAvifDims(sparseJpegReader(zero, { reads: 0 }), zero.length).then(function (dims) {
+      dimsEq(dims, 651, 491, 'header dims regression: sparse AVIF reader handles size-zero meta');
+    }, function (e) {
+      ok(false, 'header dims regression: sparse size-zero-meta AVIF resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
 
   const validJpeg1x1 = Uint8Array.from(Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDjqKKK8c98/9k=', 'base64'));
   function patchedJpegDims(baseBytes, w, h) {
@@ -841,6 +979,23 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
     for (let i = 0; i < segmentCount; i++) segments.push(Uint8Array.from([0xff, 0xfe, 0x00, 0x02]));
     return insertJpegSegments(baseBytes, segments);
   }
+  function jpegWithFillBytes(baseBytes, fillBytes) {
+    const out = new Uint8Array(baseBytes.length + fillBytes);
+    out.set(baseBytes.slice(0, 2), 0);
+    out.fill(0xff, 2, 2 + fillBytes);
+    out.set(baseBytes.slice(2), 2 + fillBytes);
+    return out;
+  }
+  function jpegWithRestartMarkers(baseBytes, markerCount) {
+    const out = new Uint8Array(baseBytes.length + markerCount * 2);
+    out.set(baseBytes.slice(0, 2), 0);
+    for (let i = 0; i < markerCount; i++) {
+      out[2 + i * 2] = 0xff;
+      out[3 + i * 2] = 0xd0;
+    }
+    out.set(baseBytes.slice(2), 2 + markerCount * 2);
+    return out;
+  }
   function jpegWithExifAndIccMetadata(baseBytes, exifBytes, iccBytes) {
     const exifPayload = new Uint8Array(exifBytes);
     exifPayload.fill(0x41);
@@ -868,19 +1023,19 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
       return Promise.resolve(bytes.slice(start, end));
     };
   }
-  function fakeBlob(bytes) {
+  function fakeBlob(bytes, type) {
     const ranges = [];
     return {
       size: bytes.length,
-      type: 'image/jpeg',
+      type: type || 'image/jpeg',
       ranges: ranges,
       slice(start, end) {
         const from = Math.max(0, start), to = Math.min(bytes.length, end);
         ranges.push([from, to]);
         return {
           arrayBuffer() {
-            const part = bytes.slice(from, to);
-            return Promise.resolve(part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength));
+            const part = Uint8Array.from(bytes.slice(from, to));
+            return Promise.resolve(part.buffer);
           }
         };
       }
@@ -951,6 +1106,39 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
       ok(false, 'JPEG scan cap: large EXIF and ICC metadata resolves rather than throwing (' + (e && e.message) + ')');
     }));
   }
+  {
+    const bytes = jpegWithFillBytes(validJpeg1x1, 1024 * 1024);
+    const counters = { reads: 0 };
+    pending.push(sparseJpegDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      dimsEq(dims, 1, 1, 'JPEG scan cap regression: a valid long fill run still reaches SOF');
+      ok(counters.reads <= 2048,
+         'JPEG scan cap regression: valid fill bytes are scanned in bounded chunks (got ' + counters.reads + ')');
+    }, function (e) {
+      ok(false, 'JPEG scan cap regression: valid fill bytes resolve rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const bytes = jpegWithFillBytes(validJpeg1x1, R.MAX_JPEG_SCAN_BYTES);
+    const counters = { reads: 0 };
+    pending.push(sparseJpegDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      eq(dims, null, 'JPEG scan cap regression: fill bytes past the byte cap return null');
+      ok(counters.reads <= 8192,
+         'JPEG scan cap regression: fill-byte cap stays within a bounded read count (got ' + counters.reads + ')');
+    }, function (e) {
+      ok(false, 'JPEG scan cap regression: capped fill bytes resolve rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
+  {
+    const bytes = jpegWithRestartMarkers(validJpeg1x1, R.MAX_JPEG_SCAN_SEGMENTS + 1000);
+    const counters = { reads: 0 };
+    pending.push(sparseJpegDims(sparseJpegReader(bytes, counters), bytes.length).then(function (dims) {
+      eq(dims, null, 'JPEG scan cap regression: standalone marker flood returns null past the scan cap');
+      ok(counters.reads <= 2 * R.MAX_JPEG_SCAN_SEGMENTS + 2,
+         'JPEG scan cap regression: standalone marker flood stays within the read-count bound (got ' + counters.reads + ')');
+    }, function (e) {
+      ok(false, 'JPEG scan cap regression: standalone marker flood resolves rather than throwing (' + (e && e.message) + ')');
+    }));
+  }
 
   const blobFnMatch = html.match(/function blobToSource\(blob\) \{[\s\S]*?\n  \}(?=\n  function imageRejectionKey)/);
   ok(!!blobFnMatch, 'pixel cap wiring: blobToSource can be extracted for behavioral tests');
@@ -1000,6 +1188,31 @@ eq(R.sharedQuestionText('str'), '', 'shared text non-object');
       eq(counters.decodeCount, 1, 'pre-decode cap: acceptable JPEG with late SOF reaches decode once');
     }, function (err) {
       ok(false, 'pre-decode cap: acceptable JPEG with late SOF is accepted (' + (err && err.message) + ')');
+    }));
+  }
+  {
+    const lateOversizedAvif = avifBytesLateMeta(50000, 50000, 270 * 1024);
+    const counters = { decodeCount: 0, objectUrls: 0, revokedUrls: 0 };
+    const fn = extractedBlobToSource(50000, 50000, counters);
+    const blob = fakeBlob(lateOversizedAvif, 'image/avif');
+    pending.push((fn ? fn(blob) : Promise.reject(new Error('blobToSource extraction failed'))).then(function () {
+      ok(false, 'pre-decode cap: oversized AVIF with late meta is rejected');
+    }, function (err) {
+      eq(err && err.rekaiImageRejectionKey, 'imageRejectedTooLarge', 'pre-decode cap: oversized AVIF with late meta is rejected');
+      eq(counters.decodeCount, 0, 'pre-decode cap: oversized AVIF with late meta never reaches decode');
+    }));
+  }
+  {
+    const svgBytes = Uint8Array.from(asciiBytes('<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50000"></svg>'));
+    const counters = { decodeCount: 0, objectUrls: 0, revokedUrls: 0 };
+    const fn = extractedBlobToSource(50000, 50000, counters);
+    const blob = fakeBlob(svgBytes, 'image/svg+xml');
+    pending.push((fn ? fn(blob) : Promise.reject(new Error('blobToSource extraction failed'))).then(function () {
+      ok(false, 'post-decode cap: oversized dimensions in an unparsed format are rejected');
+    }, function (err) {
+      eq(err && err.rekaiImageRejectionKey, 'imageRejectedTooLarge', 'post-decode cap: oversized dimensions in an unparsed format are rejected');
+      eq(counters.decodeCount, 1, 'post-decode cap: dimensions are checked after decode when the header is unparsed');
+      eq(counters.revokedUrls, 1, 'post-decode cap: rejected object URL is revoked');
     }));
   }
 
