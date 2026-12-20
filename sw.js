@@ -22,6 +22,7 @@ var INBOX_IMAGE_KEY = '__rekai_shared_image';
 var INBOX_META_KEY = '__rekai_shared_meta';
 var SHARE_ACTION_SUFFIX = '/share-target';
 var MAX_SHARE_IMAGE_BYTES = 20 * 1024 * 1024;
+var SHARE_QUESTION_MAX = 2000;
 var APP_SHELL = [
   './',
   './index.html',
@@ -30,6 +31,20 @@ var APP_SHELL = [
   './icon-512.png',
   './icon-512-maskable.png'
 ];
+var SHELL_URLS = APP_SHELL.map(function (p) { return new URL(p, self.registration.scope).href; });
+
+function isShellUrl(url) {
+  return SHELL_URLS.indexOf(url.href) >= 0;
+}
+
+function truncateText(str, max) {
+  str = String(str == null ? '' : str);
+  if (str.length <= max) return str;
+  var cut = str.slice(0, max);
+  var last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xD800 && last <= 0xDBFF) cut = cut.slice(0, -1);
+  return cut;
+}
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
@@ -76,16 +91,17 @@ function handleShare(request) {
           new Response(file, { headers: { 'Content-Type': file.type } }));
       }));
     }
-    var meta = {};
+    var parts = [];
     ['title', 'text', 'url'].forEach(function (k) {
       var v = null;
       try { v = fd.get(k); } catch (e) { v = null; }
-      if (typeof v === 'string' && v) meta[k] = v;
+      if (typeof v === 'string' && v.trim()) parts.push(v.trim());
     });
-    if (Object.keys(meta).length > 0) {
+    var sharedText = truncateText(parts.join('\n'), SHARE_QUESTION_MAX);
+    if (sharedText) {
       jobs.push(caches.open(INBOX_CACHE).then(function (cache) {
         return cache.put(inboxUrl(INBOX_META_KEY),
-          new Response(JSON.stringify(meta), { headers: { 'Content-Type': 'application/json' } }));
+          new Response(JSON.stringify({ text: sharedText }), { headers: { 'Content-Type': 'application/json' } }));
       }));
     }
     return Promise.all(jobs);
@@ -113,7 +129,7 @@ self.addEventListener('fetch', function (event) {
   /* 同一オリジンの GET: ネットワーク優先、失敗したらキャッシュ（オフライン起動） */
   event.respondWith(
     fetch(req).then(function (res) {
-      if (res && res.ok && url.pathname.slice(-SHARE_ACTION_SUFFIX.length) !== SHARE_ACTION_SUFFIX) {
+      if (res && res.ok && isShellUrl(url)) {
         var copy = res.clone();
         caches.open(SHELL_CACHE).then(function (cache) { cache.put(req, copy); });
       }
