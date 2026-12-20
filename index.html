@@ -313,8 +313,11 @@
     if (!ep) return false;
     var host = '';
     try { host = new URL(ep).hostname.toLowerCase(); } catch (e) { return false; }
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' ||
-           /\.localhost$/.test(host);
+    if (host === '::1' || host === '[::1]' || /(^|\.)localhost\.?$/.test(host)) return true;
+    var ipv4 = host.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!ipv4) return false;
+    for (var i = 1; i <= 3; i++) if (Number(ipv4[i]) > 255) return false;
+    return true;
   };
   /* A page served from a non-loopback web origin must be allowed by the local engine (CORS). */
   REKAI.pageOriginToAllow = function (origin) {
