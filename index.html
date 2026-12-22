@@ -351,12 +351,18 @@
     if (/\/models$/.test(ep)) return ep;
     return ep + '/models';
   };
+  /* /models input comes from the user's endpoint. Local engines are expected
+     far below these caps, but a malformed or hostile response must not make
+     the in-memory model list grow without bound. */
+  REKAI.MAX_MODELS = 1000;
+  REKAI.MAX_MODEL_ID_LENGTH = 1024;
   REKAI.parseModelsResponse = function (json) {
     if (!json || typeof json !== 'object' || !Array.isArray(json.data)) return { ok: false, models: [] };
     var models = [];
     for (var i = 0; i < json.data.length; i++) {
+      if (models.length >= REKAI.MAX_MODELS) break;
       var d = json.data[i];
-      if (d && typeof d.id === 'string' && d.id) models.push(d.id);
+      if (d && typeof d.id === 'string' && d.id && d.id.length <= REKAI.MAX_MODEL_ID_LENGTH) models.push(d.id);
     }
     return { ok: true, models: models };
   };

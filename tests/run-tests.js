@@ -307,6 +307,29 @@ eq(R.parseModelsResponse({ data: [{ id: 'a' }, { name: 'no-id' }, null, { id: ''
    { ok: true, models: ['a'] }, 'parse models drops entries without a string id');
 eq(R.parseModelsResponse({ data: [] }), { ok: true, models: [] }, 'parse models empty list is ok');
 eq(R.parseModelsResponse({ choices: [] }), { ok: false, models: [] }, 'parse models rejects chat-shaped body');
+eq(R.MAX_MODELS, 1000, 'models cap: count limit value');
+eq(R.MAX_MODEL_ID_LENGTH, 1024, 'models cap: id length limit value');
+{
+  const many = [];
+  for (let i = 0; i < R.MAX_MODELS + 25; i++) many.push({ id: 'm' + i });
+  const parsed = R.parseModelsResponse({ data: many });
+  eq(parsed.models.length, R.MAX_MODELS, 'models cap: response count is capped');
+  eq(parsed.models[0], 'm0', 'models cap: first valid model is kept');
+  eq(parsed.models[parsed.models.length - 1], 'm' + (R.MAX_MODELS - 1), 'models cap: valid models are cut off at the cap');
+}
+{
+  const atLimit = 'y'.repeat(R.MAX_MODEL_ID_LENGTH);
+  const overLimit = 'x'.repeat(R.MAX_MODEL_ID_LENGTH + 1);
+  eq(R.parseModelsResponse({ data: [{ id: overLimit }, { id: atLimit }] }),
+     { ok: true, models: [atLimit] }, 'models cap: overlong id is dropped and limit-length id is kept');
+}
+{
+  const mixed = [{ id: '' }, { id: 7 }, null, { name: 'no-id' }];
+  for (let i = 0; i < R.MAX_MODELS + 5; i++) mixed.push({ id: 'valid' + i });
+  const parsed = R.parseModelsResponse({ data: mixed });
+  eq(parsed.models.length, R.MAX_MODELS, 'models cap: invalid entries do not consume the count cap');
+  eq(parsed.models[0], 'valid0', 'models cap: count cap applies after the existing id filter');
+}
 {
   const probeStart = html.indexOf('function probeCandidate');
   const probeEnd = html.indexOf('function runDetection', probeStart);
