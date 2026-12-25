@@ -395,6 +395,16 @@
   };
 
   /* ---------- request / response (OpenAI-compatible chat completions) ---------- */
+  /* Response text comes from the user's endpoint before any structural cap can
+     apply. Local engines are expected far below this cap, but a malformed or
+     hostile response must not make parsing or the in-memory answer grow without
+     bound. The ceiling matches the history file cap: legitimate model lists are
+     bounded by MAX_MODELS and MAX_MODEL_ID_LENGTH, and answers are truncated to
+     MAX_HISTORY_TEXT_LENGTH when saved. */
+  REKAI.MAX_RESPONSE_TEXT_LENGTH = 5 * 1024 * 1024;
+  REKAI.responseTextAcceptable = function (text) {
+    return typeof text === 'string' && text.length <= REKAI.MAX_RESPONSE_TEXT_LENGTH;
+  };
   REKAI.buildRequestBody = function (opts) {
     opts = opts || {};
     var question = (opts.question || '').trim() || (opts.defaultQuestion || 'Describe what you see and answer helpfully.');
@@ -1992,7 +2002,9 @@
       return res.text().then(function (txt) {
         if (timer) clearTimeout(timer);
         var json = null;
-        try { json = JSON.parse(txt); } catch (e) { /* handled below as bad-response */ }
+        if (R.responseTextAcceptable(txt)) {
+          try { json = JSON.parse(txt); } catch (e) { /* handled below as bad-response */ }
+        }
         if (!res.ok) {
           var info = R.httpErrorInfo(res.status, json);
           throw { rekaiCode: info.code, detail: info.detail };
@@ -2172,6 +2184,7 @@
       if (!res.ok) throw new Error('http ' + res.status);
       return res.text();
     }).then(function (txt) {
+      if (!R.responseTextAcceptable(txt)) return { state: 'fail' };
       var parsed = R.parseModelsResponse(JSON.parse(txt));
       if (!parsed.ok) return { state: 'fail' };
       if (!parsed.models.length) return { state: 'responded-no-models' };

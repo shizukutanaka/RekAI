@@ -242,6 +242,35 @@ eq(R.parseChatResponse({ choices: [] }), { ok: false, error: 'bad-response' }, '
 eq(R.parseChatResponse({ choices: [{ message: { content: '   ' } }] }), { ok: false, error: 'empty-answer' }, 'parse whitespace-only answer');
 eq(R.parseChatResponse({ choices: [{ message: {} }] }), { ok: false, error: 'empty-answer' }, 'parse missing content');
 
+/* ---- raw response text cap: bound input before JSON.parse ---- */
+eq(R.MAX_RESPONSE_TEXT_LENGTH, 5 * 1024 * 1024, 'response cap: limit value matches the history file ceiling');
+ok(typeof R.responseTextAcceptable === 'function', 'response cap: predicate exists');
+if (typeof R.responseTextAcceptable === 'function') {
+  ok(R.responseTextAcceptable('x'.repeat(R.MAX_RESPONSE_TEXT_LENGTH)), 'response cap: exactly at the limit is acceptable');
+  ok(!R.responseTextAcceptable('x'.repeat(R.MAX_RESPONSE_TEXT_LENGTH + 1)), 'response cap: one over the limit is rejected');
+  ok(!R.responseTextAcceptable(null), 'response cap: null is rejected');
+  ok(!R.responseTextAcceptable({}), 'response cap: non-string is rejected');
+  ok(R.responseTextAcceptable('{"choices":[]}'), 'response cap: ordinary short response text is acceptable');
+}
+{
+  const sendStart = html.indexOf('function send(req)');
+  const sendEnd = html.indexOf('/* ---------- history UI', sendStart);
+  const sendSource = sendStart >= 0 ? html.slice(sendStart, sendEnd) : '';
+  const acceptableAt = sendSource.indexOf('responseTextAcceptable(txt)');
+  const parseAt = sendSource.indexOf('JSON.parse(txt)');
+  ok(acceptableAt >= 0 && parseAt >= 0 && acceptableAt < parseAt,
+     'send wiring: response text cap is checked before JSON.parse');
+}
+{
+  const probeStart = html.indexOf('function probeCandidate');
+  const probeEnd = html.indexOf('function runDetection', probeStart);
+  const probeSource = probeStart >= 0 ? html.slice(probeStart, probeEnd) : '';
+  const acceptableAt = probeSource.indexOf('responseTextAcceptable(txt)');
+  const parseAt = probeSource.indexOf('JSON.parse(txt)');
+  ok(acceptableAt >= 0 && parseAt >= 0 && acceptableAt < parseAt,
+     'detect probe wiring: response text cap is checked before JSON.parse');
+}
+
 /* ---- HTTP error classification ---- */
 eq(R.classifyHttpError(0), 'network', 'classify 0');
 eq(R.classifyHttpError(400), 'bad-request', 'classify 400');
