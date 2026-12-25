@@ -256,19 +256,101 @@ if (typeof R.responseTextAcceptable === 'function') {
   const sendStart = html.indexOf('function send(req)');
   const sendEnd = html.indexOf('/* ---------- history UI', sendStart);
   const sendSource = sendStart >= 0 ? html.slice(sendStart, sendEnd) : '';
+  const streamingAt = sendSource.indexOf('readResponseTextWithLimit(res)');
   const acceptableAt = sendSource.indexOf('responseTextAcceptable(txt)');
   const parseAt = sendSource.indexOf('JSON.parse(txt)');
   ok(acceptableAt >= 0 && parseAt >= 0 && acceptableAt < parseAt,
      'send wiring: response text cap is checked before JSON.parse');
+  ok(streamingAt >= 0 && acceptableAt >= 0 && streamingAt < acceptableAt,
+     'send wiring: response body is read through the streaming cap');
 }
 {
   const probeStart = html.indexOf('function probeCandidate');
   const probeEnd = html.indexOf('function runDetection', probeStart);
   const probeSource = probeStart >= 0 ? html.slice(probeStart, probeEnd) : '';
+  const streamingAt = probeSource.indexOf('readResponseTextWithLimit(res)');
   const acceptableAt = probeSource.indexOf('responseTextAcceptable(txt)');
   const parseAt = probeSource.indexOf('JSON.parse(txt)');
   ok(acceptableAt >= 0 && parseAt >= 0 && acceptableAt < parseAt,
      'detect probe wiring: response text cap is checked before JSON.parse');
+  ok(streamingAt >= 0 && acceptableAt >= 0 && streamingAt < acceptableAt,
+     'detect probe wiring: response body is read through the streaming cap');
+}
+
+ok(typeof R.readResponseTextWithLimit === 'function', 'stream response cap: reader helper exists');
+if (typeof R.readResponseTextWithLimit === 'function' && typeof ReadableStream === 'function' && typeof Response === 'function' && typeof TextEncoder === 'function') {
+  const textEncoder = new TextEncoder();
+  function responseFromChunks(chunks, hooks, headers) {
+    let index = 0;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (hooks) hooks.pulls = (hooks.pulls || 0) + 1;
+        if (index < chunks.length) controller.enqueue(chunks[index++]);
+        else controller.close();
+      },
+      cancel() { if (hooks) hooks.cancels = (hooks.cancels || 0) + 1; }
+    });
+    return new Response(stream, { headers: headers || {} });
+  }
+  pending.push(R.readResponseTextWithLimit(responseFromChunks([
+    textEncoder.encode('ab'), textEncoder.encode('cd')
+  ]), 4).then(function (txt) {
+    eq(txt, 'abcd', 'stream response cap: exactly at the limit keeps the full text');
+  }, function (err) {
+    ok(false, 'stream response cap: exact-limit read resolves (' + (err && err.message) + ')');
+  }));
+  const multibyte = textEncoder.encode('あい');
+  pending.push(R.readResponseTextWithLimit(responseFromChunks([
+    multibyte.slice(0, 1), multibyte.slice(1, 4), multibyte.slice(4)
+  ]), 2).then(function (txt) {
+    eq(txt, 'あい', 'stream response cap: split multibyte text is decoded without loss');
+  }, function (err) {
+    ok(false, 'stream response cap: split multibyte read resolves (' + (err && err.message) + ')');
+  }));
+  {
+    const exactBytes = new Uint8Array(R.MAX_RESPONSE_TEXT_LENGTH).fill(120);
+    pending.push(R.readResponseTextWithLimit(responseFromChunks([exactBytes])).then(function (txt) {
+      eq(txt && txt.length, R.MAX_RESPONSE_TEXT_LENGTH, 'stream response cap: default exact limit is accepted');
+    }, function (err) {
+      ok(false, 'stream response cap: default exact-limit read resolves (' + (err && err.message) + ')');
+    }));
+  }
+  {
+    const hooks = { pulls: 0, cancels: 0 };
+    const chunks = ['ab', 'cd', 'ef', 'gh', 'ij'].map(function (s) { return textEncoder.encode(s); });
+    const res = responseFromChunks(chunks, hooks);
+    ok(res.headers.get('content-length') === null, 'stream response cap: missing content-length fixture has no length header');
+    pending.push(R.readResponseTextWithLimit(res, 3).then(function (txt) {
+      eq(txt, null, 'stream response cap: one over the limit returns null');
+      eq(hooks.cancels, 1, 'stream response cap: over-limit read cancels the body stream');
+      ok(hooks.pulls < chunks.length + 1, 'stream response cap: over-limit read stops before the final chunks');
+    }, function (err) {
+      ok(false, 'stream response cap: over-limit read resolves (' + (err && err.message) + ')');
+    }));
+  }
+  pending.push(R.readResponseTextWithLimit(responseFromChunks([
+    textEncoder.encode('ab'), textEncoder.encode('cd')
+  ], null, { 'content-length': '999999' }), 4).then(function (txt) {
+    eq(txt, 'abcd', 'stream response cap: a lying content-length does not decide acceptance');
+  }, function (err) {
+    ok(false, 'stream response cap: lying-length read resolves (' + (err && err.message) + ')');
+  }));
+  pending.push(R.readResponseTextWithLimit({
+    text: function () { return Promise.resolve('abcd'); }
+  }, 4).then(function (txt) {
+    eq(txt, 'abcd', 'stream response cap: no-stream fallback keeps exact-limit text');
+  }, function (err) {
+    ok(false, 'stream response cap: no-stream exact fallback resolves (' + (err && err.message) + ')');
+  }));
+  pending.push(R.readResponseTextWithLimit({
+    text: function () { return Promise.resolve('abcd'); }
+  }, 3).then(function (txt) {
+    eq(txt, null, 'stream response cap: no-stream fallback rejects over-limit text');
+  }, function (err) {
+    ok(false, 'stream response cap: no-stream over-limit fallback resolves (' + (err && err.message) + ')');
+  }));
+  ok(/value\.subarray\(offset, Math\.min\(offset \+ step, value\.byteLength\)\)/.test(html),
+     'stream response cap: large stream chunks are decoded in bounded slices');
 }
 
 /* ---- HTTP error classification ---- */

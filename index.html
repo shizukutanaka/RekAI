@@ -405,6 +405,56 @@
   REKAI.responseTextAcceptable = function (text) {
     return typeof text === 'string' && text.length <= REKAI.MAX_RESPONSE_TEXT_LENGTH;
   };
+  REKAI.readResponseTextWithLimit = function (res, maxLength) {
+    var limit = (typeof maxLength === 'number' && isFinite(maxLength) && maxLength >= 0) ? Math.floor(maxLength) : REKAI.MAX_RESPONSE_TEXT_LENGTH;
+    function capped(text) {
+      return typeof text === 'string' && text.length <= limit ? text : null;
+    }
+    function readAll() {
+      if (!res || typeof res.text !== 'function') return Promise.resolve(null);
+      return res.text().then(capped);
+    }
+    if (!res) return Promise.resolve(null);
+    var body = res.body;
+    if (!body || typeof body.getReader !== 'function' || typeof TextDecoder !== 'function') return readAll();
+    var reader;
+    try { reader = body.getReader(); } catch (e) { return readAll(); }
+    var decoder = new TextDecoder();
+    var text = '';
+    var textLength = 0;
+    function cancelReading() {
+      var canceling = null;
+      try { if (typeof reader.cancel === 'function') canceling = reader.cancel(); } catch (e) {}
+      return Promise.resolve(canceling).catch(function () {});
+    }
+    function overLimit() {
+      return cancelReading().then(function () { return null; });
+    }
+    function pump() {
+      return reader.read().then(function (chunk) {
+        if (!chunk || chunk.done) {
+          var tail = decoder.decode();
+          if (tail) {
+            if (textLength + tail.length > limit) return overLimit();
+            text += tail;
+          }
+          return text;
+        }
+        var value = chunk.value;
+        var step = 256 * 1024;
+        for (var offset = 0; offset < value.byteLength; offset += step) {
+          var piece = decoder.decode(value.subarray(offset, Math.min(offset + step, value.byteLength)), { stream: true });
+          if (piece) {
+            if (textLength + piece.length > limit) return overLimit();
+            text += piece;
+            textLength += piece.length;
+          }
+        }
+        return pump();
+      });
+    }
+    return pump();
+  };
   REKAI.buildRequestBody = function (opts) {
     opts = opts || {};
     var question = (opts.question || '').trim() || (opts.defaultQuestion || 'Describe what you see and answer helpfully.');
@@ -1999,7 +2049,7 @@
       body: JSON.stringify(body),
       signal: ctrl ? ctrl.signal : undefined
     }).then(function (res) {
-      return res.text().then(function (txt) {
+      return R.readResponseTextWithLimit(res).then(function (txt) {
         if (timer) clearTimeout(timer);
         var json = null;
         if (R.responseTextAcceptable(txt)) {
@@ -2182,7 +2232,7 @@
     } catch (e) { return Promise.resolve({ state: 'fail' }); }
     return p.then(function (res) {
       if (!res.ok) throw new Error('http ' + res.status);
-      return res.text();
+      return R.readResponseTextWithLimit(res);
     }).then(function (txt) {
       if (!R.responseTextAcceptable(txt)) return { state: 'fail' };
       var parsed = R.parseModelsResponse(JSON.parse(txt));
