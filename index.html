@@ -298,7 +298,7 @@
   };
   REKAI.buildHeaders = function (apiKey) {
     var h = { 'Content-Type': 'application/json' };
-    var k = (apiKey || '').trim();
+    var k = typeof apiKey === 'string' ? apiKey.trim() : '';
     if (k) h['Authorization'] = 'Bearer ' + k;
     return h;
   };

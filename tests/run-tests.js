@@ -193,6 +193,8 @@ eq(R.buildChatUrl(''), '', 'chat url empty');
 eq(R.buildHeaders(''), { 'Content-Type': 'application/json' }, 'headers without key');
 eq(R.buildHeaders('  sk-abc '), { 'Content-Type': 'application/json', 'Authorization': 'Bearer sk-abc' }, 'headers with trimmed key');
 eq(R.buildHeaders(null), { 'Content-Type': 'application/json' }, 'headers null key');
+eq(R.buildHeaders(123), { 'Content-Type': 'application/json' }, 'headers numeric key treated as absent');
+eq(R.buildHeaders({}), { 'Content-Type': 'application/json' }, 'headers object key treated as absent');
 
 /* ---- request body ---- */
 {
